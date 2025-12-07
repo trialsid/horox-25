@@ -1,0 +1,5 @@
+{
+  "name": "Telugu Astro Kiosk - Exp2",
+  "description": "A kiosk application that generates and narrates daily horoscopes in Telugu based on user birth details.",
+  "requestFramePermissions": []
+}
