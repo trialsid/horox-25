@@ -6,8 +6,8 @@ export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
     return {
       server: {
-        port: 3000,
-        host: '0.0.0.0',
+        host: '0.0.0.0', // Expose to network
+        port: 5173,      // Changed from 3000 to avoid conflict with Socket server
       },
       plugins: [react()],
       define: {

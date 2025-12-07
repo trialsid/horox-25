@@ -375,11 +375,11 @@ export const generateHoroscopeText = async (details: UserDetails): Promise<strin
   `;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-pro-preview',
+    model: 'gemini-2.5-flash',
     contents: prompt,
     config: {
       systemInstruction: systemInstruction,
-      temperature: 1.35, // High creativity for long flow
+      temperature: 1.35, // Retaining high creativity
       topP: 0.95,
       topK: 64,
     }

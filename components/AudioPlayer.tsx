@@ -5,16 +5,16 @@ interface AudioPlayerProps {
   audioBuffer: AudioBuffer;
   text: string;
   onReset: () => void;
-  onComplete: () => void;
+  isPlayingControlled: boolean; // New: Controlled by parent
+  onPlaybackStatusChange: (status: { isPlaying: boolean, currentTime: number, duration: number }) => void; // New: Report status
   audioContext: AudioContext;
 }
 
-const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, onComplete, audioContext }) => {
-  const [isPlaying, setIsPlaying] = useState(false);
+const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, isPlayingControlled, onPlaybackStatusChange, audioContext }) => {
+  const [currentPlayState, setCurrentPlayState] = useState(false); // Internal actual play state
   const [progress, setProgress] = useState(0);
   const [ambienceEnabled, setAmbienceEnabled] = useState(true);
   
-  // Refs for audio state management
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const droneGainRef = useRef<GainNode | null>(null);
   const oscillatorsRef = useRef<OscillatorNode[]>([]);
@@ -22,7 +22,22 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
   const startTimeRef = useRef<number>(0);
   const pauseTimeRef = useRef<number>(0);
   const animationFrameRef = useRef<number>(0);
-  const isPlayingRef = useRef<boolean>(false); // Ref to track playing state inside RAF
+
+  // --- Helper to report status ---
+  const reportStatus = (playing: boolean, time: number) => {
+    onPlaybackStatusChange({
+      isPlaying: playing,
+      currentTime: time,
+      duration: audioBuffer.duration,
+    });
+  };
+
+  // --- Helper to format time ---
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
 
   // --- Drone / Ambience Logic ---
   const startDrone = () => {
@@ -35,7 +50,7 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
     masterGain.gain.linearRampToValueAtTime(0.15, audioContext.currentTime + 2);
     droneGainRef.current = masterGain;
 
-    const fund = 138.59; // C#3
+    const fund = 138.59; 
     const freqs = [fund, fund * 1.5, fund * 2]; 
 
     const oscs: OscillatorNode[] = [];
@@ -99,31 +114,26 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
   // --- Main Audio Logic ---
 
   const updateProgress = () => {
-    if (!isPlayingRef.current) return;
+    if (!currentPlayState) return;
 
     const elapsed = audioContext.currentTime - startTimeRef.current;
     const p = Math.min((elapsed / audioBuffer.duration) * 100, 100);
     setProgress(p);
+    reportStatus(true, elapsed);
 
     if (elapsed < audioBuffer.duration) {
       animationFrameRef.current = requestAnimationFrame(updateProgress);
     } else {
-      // Playback finished naturally
       handlePlaybackEnd();
     }
   };
 
   const handlePlaybackEnd = () => {
-    isPlayingRef.current = false;
-    setIsPlaying(false);
+    setCurrentPlayState(false);
     pauseTimeRef.current = 0;
     setProgress(100);
     stopDrone(3);
-    
-    // Slight delay before resetting to form to let the user absorb the message
-    setTimeout(() => {
-        onComplete();
-    }, 2000);
+    reportStatus(false, audioBuffer.duration);
   };
 
   const playAudio = async (offsetTime = pauseTimeRef.current) => {
@@ -133,6 +143,8 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
 
     if (sourceRef.current) {
       try { sourceRef.current.stop(); } catch(e){}
+      sourceRef.current.disconnect();
+      sourceRef.current = null;
     }
 
     startDrone();
@@ -141,7 +153,6 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
     source.buffer = audioBuffer;
     source.connect(audioContext.destination);
     
-    // Ensure offset is valid
     const safeOffset = Math.min(Math.max(0, offsetTime), audioBuffer.duration);
     
     source.start(0, safeOffset);
@@ -150,11 +161,11 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
     startTimeRef.current = audioContext.currentTime - safeOffset;
     pauseTimeRef.current = safeOffset;
     
-    isPlayingRef.current = true;
-    setIsPlaying(true);
+    setCurrentPlayState(true);
+    reportStatus(true, safeOffset);
 
     cancelAnimationFrame(animationFrameRef.current);
-    updateProgress();
+    animationFrameRef.current = requestAnimationFrame(updateProgress);
   };
 
   const stopAudio = () => {
@@ -167,30 +178,42 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
     }
     stopDrone(0.5);
     
-    // Capture where we stopped
-    if (isPlayingRef.current) {
+    if (currentPlayState) {
         pauseTimeRef.current = audioContext.currentTime - startTimeRef.current;
     }
     
-    isPlayingRef.current = false;
-    setIsPlaying(false);
+    setCurrentPlayState(false);
+    reportStatus(false, pauseTimeRef.current);
     cancelAnimationFrame(animationFrameRef.current);
   };
 
-  const togglePlay = () => {
-    if (isPlaying) {
+  // Effect to synchronize with external control
+  useEffect(() => {
+    if (isPlayingControlled && !currentPlayState) {
+      playAudio();
+    } else if (!isPlayingControlled && currentPlayState) {
       stopAudio();
-    } else {
-      if (progress >= 100) {
-        // Restart if finished
-        pauseTimeRef.current = 0;
-        setProgress(0);
-        playAudio(0);
-      } else {
-        playAudio();
-      }
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlayingControlled]);
+
+  // Initial play on mount
+  useEffect(() => {
+    if (isPlayingControlled) {
+        playAudio(0);
+    } else {
+        stopAudio(); // Ensure it's stopped if initially not playing
+    }
+    return () => {
+      if (sourceRef.current) {
+        try { sourceRef.current.stop(); } catch(e){}
+      }
+      stopDrone(0);
+      cancelAnimationFrame(animationFrameRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // Only run on mount and unmount
+
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const seekValue = parseFloat(e.target.value);
@@ -199,11 +222,13 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
     setProgress(seekValue);
     pauseTimeRef.current = newTime;
     startTimeRef.current = audioContext.currentTime - newTime;
+    reportStatus(currentPlayState, newTime);
 
-    // If currently playing, we need to restart the buffer at the new time seamlessly
-    if (isPlaying) {
+    if (currentPlayState) {
         if (sourceRef.current) {
             try { sourceRef.current.stop(); } catch(e){}
+            sourceRef.current.disconnect();
+            sourceRef.current = null;
         }
         const source = audioContext.createBufferSource();
         source.buffer = audioBuffer;
@@ -215,32 +240,12 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
 
   const toggleAmbience = () => {
     if (ambienceEnabled) {
-        if (isPlaying) stopDrone(0.5);
+        if (currentPlayState) stopDrone(0.5);
         setAmbienceEnabled(false);
     } else {
         setAmbienceEnabled(true);
-        if (isPlaying) startDrone(); // Will handle its own stopDrone check
+        if (currentPlayState) startDrone(); 
     }
-  };
-
-  // Cleanup
-  useEffect(() => {
-    playAudio(0);
-    return () => {
-      if (sourceRef.current) {
-        try { sourceRef.current.stop(); } catch(e){}
-      }
-      stopDrone(0);
-      cancelAnimationFrame(animationFrameRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Format time helper
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
   const currentTime = (progress / 100) * audioBuffer.duration;
@@ -252,17 +257,17 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
       <div className="relative bg-black/40 backdrop-blur-xl border border-white/10 rounded-3xl p-8 flex flex-col items-center justify-center min-h-[300px] overflow-hidden group">
         
         {/* Animated Background Glow */}
-        <div className={`absolute inset-0 bg-gradient-to-t from-purple-900/50 to-transparent transition-opacity duration-1000 ${isPlaying ? 'opacity-100' : 'opacity-30'}`}></div>
+        <div className={`absolute inset-0 bg-gradient-to-t from-purple-900/50 to-transparent transition-opacity duration-1000 ${currentPlayState ? 'opacity-100' : 'opacity-30'}`}></div>
         
         {/* Central Icon */}
         <div className="relative z-10 flex flex-col items-center gap-6">
-           <div className={`p-6 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 shadow-[0_0_50px_rgba(139,92,246,0.3)] transition-all duration-700 ${isPlaying ? 'scale-110 shadow-[0_0_80px_rgba(139,92,246,0.6)] animate-pulse' : ''}`}>
+           <div className={`p-6 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 shadow-[0_0_50px_rgba(139,92,246,0.3)] transition-all duration-700 ${currentPlayState ? 'scale-110 shadow-[0_0_80px_rgba(139,92,246,0.6)] animate-pulse' : ''}`}>
              <Headphones className="w-16 h-16 text-white" />
            </div>
            
            <div className="text-center space-y-2">
              <h3 className="text-2xl font-bold text-white tracking-wide">
-               {isPlaying ? 'Playing Horoscope...' : 'Ready to Listen'}
+               {currentPlayState ? 'Playing Horoscope...' : 'Ready to Listen'}
              </h3>
              <p className="text-indigo-200 text-sm">
                Please ensure the devotee has earphones plugged in.
@@ -277,8 +282,8 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
                 key={i} 
                 className={`w-2 bg-indigo-400 rounded-t-full transition-all duration-300 ease-in-out`}
                 style={{
-                  height: isPlaying ? `${Math.random() * 100}%` : '10%',
-                  animation: isPlaying ? `bounce 1s infinite ${i * 0.05}s` : 'none'
+                  height: currentPlayState ? `${Math.random() * 100}%` : '10%',
+                  animation: currentPlayState ? `bounce 1s infinite ${i * 0.05}s` : 'none'
                 }}
              ></div>
            ))}
@@ -323,10 +328,10 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, o
             </button>
 
             <button 
-              onClick={togglePlay}
+              onClick={() => reportStatus(!currentPlayState, currentTime)}
               className="p-6 rounded-full bg-white text-indigo-900 hover:bg-indigo-50 hover:scale-105 active:scale-95 transition-all shadow-lg shadow-indigo-900/20"
             >
-              {isPlaying ? <Pause className="w-8 h-8 fill-current" /> : <Play className="w-8 h-8 fill-current ml-1" />}
+              {currentPlayState ? <Pause className="w-8 h-8 fill-current" /> : <Play className="w-8 h-8 fill-current ml-1" />}
             </button>
 
             {/* Ambience Toggle */}
