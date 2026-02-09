@@ -17,6 +17,16 @@ export enum AppState {
   ERROR = 'ERROR'
 }
 
+export interface Session {
+  id: string;
+  userDetails: UserDetails;
+  status: 'pending' | 'generating' | 'ready' | 'playing' | 'completed' | 'failed';
+  progress?: string;
+  error?: string;
+  createdAt: number;
+  isPersisted: boolean;
+}
+
 export interface GenerationResult {
   text: string;
   audioBuffer: AudioBuffer | null;

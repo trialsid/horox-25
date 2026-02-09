@@ -23,9 +23,13 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
   const pauseTimeRef = useRef<number>(0);
   const animationFrameRef = useRef<number>(0);
 
+  // Keep a ref to the latest callback so the rAF loop never uses a stale closure
+  const onStatusChangeRef = useRef(onPlaybackStatusChange);
+  useEffect(() => { onStatusChangeRef.current = onPlaybackStatusChange; });
+
   // --- Helper to report status ---
   const reportStatus = (playing: boolean, time: number) => {
-    onPlaybackStatusChange({
+    onStatusChangeRef.current({
       isPlaying: playing,
       currentTime: time,
       duration: audioBuffer.duration,
@@ -114,18 +118,16 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
   // --- Main Audio Logic ---
 
   const updateProgress = () => {
-    if (!currentPlayState) return;
+    if (!sourceRef.current) return;
 
     const elapsed = audioContext.currentTime - startTimeRef.current;
+    if (elapsed >= audioBuffer.duration) return; // source.onended handles completion
+
     const p = Math.min((elapsed / audioBuffer.duration) * 100, 100);
     setProgress(p);
     reportStatus(true, elapsed);
 
-    if (elapsed < audioBuffer.duration) {
-      animationFrameRef.current = requestAnimationFrame(updateProgress);
-    } else {
-      handlePlaybackEnd();
-    }
+    animationFrameRef.current = requestAnimationFrame(updateProgress);
   };
 
   const handlePlaybackEnd = () => {
@@ -157,7 +159,15 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
     
     source.start(0, safeOffset);
     sourceRef.current = source;
-    
+
+    // Detect natural playback end (fires even in background tabs, unlike rAF)
+    source.onended = () => {
+      // Only handle natural end — not manual stop/seek (where sourceRef is already cleared)
+      if (sourceRef.current === source) {
+        handlePlaybackEnd();
+      }
+    };
+
     startTimeRef.current = audioContext.currentTime - safeOffset;
     pauseTimeRef.current = safeOffset;
     
@@ -248,6 +258,23 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
     }
   };
 
+  const [isContextSuspended, setIsContextSuspended] = useState(audioContext.state === 'suspended');
+
+  // Monitor Context State
+  useEffect(() => {
+      const interval = setInterval(() => {
+          setIsContextSuspended(audioContext.state === 'suspended');
+      }, 1000);
+      return () => clearInterval(interval);
+  }, [audioContext]);
+
+  const handleResumeContext = async () => {
+      await audioContext.resume();
+      setIsContextSuspended(false);
+      // Auto-play if we were supposed to be playing
+      if (isPlayingControlled) playAudio();
+  };
+
   const currentTime = (progress / 100) * audioBuffer.duration;
 
   return (
@@ -256,6 +283,18 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
       {/* Visualizer / Status Area */}
       <div className="relative bg-black/40 backdrop-blur-xl border border-white/10 rounded-3xl p-8 flex flex-col items-center justify-center min-h-[300px] overflow-hidden group">
         
+        {/* SUSPENDED STATE OVERLAY */}
+        {isContextSuspended && (
+            <div className="absolute inset-0 z-50 bg-black/80 flex items-center justify-center">
+                <button 
+                    onClick={handleResumeContext}
+                    className="px-8 py-4 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded-full animate-bounce shadow-[0_0_30px_rgba(245,158,11,0.6)]"
+                >
+                    CLICK TO START AUDIO
+                </button>
+            </div>
+        )}
+
         {/* Animated Background Glow */}
         <div className={`absolute inset-0 bg-gradient-to-t from-purple-900/50 to-transparent transition-opacity duration-1000 ${currentPlayState ? 'opacity-100' : 'opacity-30'}`}></div>
         
@@ -327,8 +366,8 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, text, onReset, i
               <RotateCcw className="w-6 h-6" />
             </button>
 
-            <button 
-              onClick={() => reportStatus(!currentPlayState, currentTime)}
+            <button
+              onClick={() => currentPlayState ? stopAudio() : playAudio()}
               className="p-6 rounded-full bg-white text-indigo-900 hover:bg-indigo-50 hover:scale-105 active:scale-95 transition-all shadow-lg shadow-indigo-900/20"
             >
               {currentPlayState ? <Pause className="w-8 h-8 fill-current" /> : <Play className="w-8 h-8 fill-current ml-1" />}

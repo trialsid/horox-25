@@ -2,57 +2,49 @@ import React, { useState, useRef, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { AppState, UserDetails } from '../../types';
 import AudioPlayer from '../AudioPlayer';
-import { generateHoroscopeText, generateHoroscopeAudio, generateProphecyImage } from '../../services/geminiService';
-import { Loader2, Stars, Timer, ImageIcon, Wifi, Music, Headphones } from 'lucide-react';
+import { Stars, Loader2 } from 'lucide-react';
 
-// Connect to the server. 
-const SOCKET_URL = `http://${window.location.hostname}:3000`; 
+const SOCKET_URL = window.location.port === '3000' ? window.location.origin : `http://${window.location.hostname}:3000`;
 
-// Custom Error for timeouts
-class TimeoutError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "TimeoutError";
-    }
-}
+// Generate particle configs once (stable across renders)
+const IDLE_PARTICLES = Array.from({ length: 20 }, (_, i) => ({
+  id: i,
+  left: `${Math.random() * 100}%`,
+  top: `${Math.random() * 100}%`,
+  size: 2 + Math.random() * 4,
+  color: ['#fbbf24', '#f59e0b', '#818cf8', '#c084fc', '#fcd34d'][i % 5],
+  duration: 4 + Math.random() * 8,
+  delay: Math.random() * 6,
+}));
 
-// Helper to add a timeout to a promise
-function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage?: string): Promise<T> {
-    // Create a promise that rejects in <ms> milliseconds
-    const timeout = new Promise<T>((_, reject) => {
-        const id = setTimeout(() => {
-            clearTimeout(id);
-            reject(new TimeoutError(errorMessage || `Operation timed out after ${ms / 1000} seconds`));
-        }, ms);
-    });
-
-    // Returns a race between our timeout and the passed in promise
-    return Promise.race([
-        promise, 
-        timeout
-    ]);
-}
+const PLAYING_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
+  id: i,
+  left: `${Math.random() * 100}%`,
+  bottom: `-${Math.random() * 10}%`,
+  size: 2 + Math.random() * 5,
+  color: ['#fbbf24', '#f59e0b', '#d97706', '#fcd34d', '#fdba74'][i % 5],
+  duration: 5 + Math.random() * 10,
+  delay: Math.random() * 8,
+}));
 
 const DisplayView: React.FC = () => {
   const [appState, setAppState] = useState<AppState>(AppState.INPUT);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [userDetails, setUserDetails] = useState<UserDetails | null>(null);
+
+  // Player Data
   const [horoscopeText, setHoroscopeText] = useState<string>('');
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
   const [prophecyImageUrl, setProphecyImageUrl] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string>('');
+
   const [isConnected, setIsConnected] = useState(false);
-  const [isAudioPlayingControlled, setIsAudioPlayingControlled] = useState(false); 
-  
-  const [elapsedTime, setElapsedTime] = useState(0);
-  const [processingStart, setProcessingStart] = useState<number | null>(null);
-  const [finalGenerationTime, setFinalGenerationTime] = useState<number | null>(null);
+  const [isAudioPlayingControlled, setIsAudioPlayingControlled] = useState(false);
 
   const audioContextRef = useRef<AudioContext | null>(null);
-  const socketRef = useRef<any>(null); 
-
-  // We need a ref to access the current appState inside the socket listener closure
-  // without adding it to the dependency array.
+  const socketRef = useRef<any>(null);
   const appStateRef = useRef(appState);
+  const endTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
       appStateRef.current = appState;
   }, [appState]);
@@ -65,38 +57,41 @@ const DisplayView: React.FC = () => {
   };
 
   const handlePlaybackStatusChange = (status: { isPlaying: boolean, currentTime: number, duration: number }) => {
-    if (socketRef.current) {
-      socketRef.current.emit('display-audio-status', status);
+    if (socketRef.current && currentSessionId) {
+       socketRef.current.emit('display-playback-status', { ...status, sessionId: currentSessionId });
     }
 
     if (!status.isPlaying && status.currentTime >= status.duration) {
-      setTimeout(() => {
-        if (appStateRef.current === AppState.PLAYING) { 
-            handleReset();
+      // Capture the session that just ended — don't let a stale timeout affect a new session
+      const endedSessionId = currentSessionId;
+      if (endTimeoutRef.current) clearTimeout(endTimeoutRef.current);
+      endTimeoutRef.current = setTimeout(() => {
+        endTimeoutRef.current = null;
+        if (appStateRef.current === AppState.PLAYING && endedSessionId) {
+           socketRef.current?.emit('display-playback-ended', endedSessionId);
+           handleReset();
         }
       }, 2000);
     }
   };
 
   const handleReset = () => {
+    if (endTimeoutRef.current) {
+      clearTimeout(endTimeoutRef.current);
+      endTimeoutRef.current = null;
+    }
     setAppState(AppState.INPUT);
+    setCurrentSessionId(null);
     setUserDetails(null);
     setHoroscopeText('');
     setAudioBuffer(null);
     setProphecyImageUrl(null);
-    setProcessingStart(null);
-    setElapsedTime(0);
-    setFinalGenerationTime(null);
-    setIsAudioPlayingControlled(false); 
-    
-    if (socketRef.current) {
-        socketRef.current.emit('display-session-status', 'session-complete');
-    }
+    setIsAudioPlayingControlled(false);
   };
 
   useEffect(() => {
     const socket = io(SOCKET_URL);
-    socketRef.current = socket; 
+    socketRef.current = socket;
 
     socket.on('connect', () => {
       console.log('Display connected to server');
@@ -104,340 +99,375 @@ const DisplayView: React.FC = () => {
     });
 
     socket.on('disconnect', () => {
-      console.log('Display disconnected from server');
       setIsConnected(false);
     });
 
-    // New: Handle Session Sync on Connect/Reconnect
-    socket.on('session-sync', (session: any) => {
-        console.log('Display Session Sync:', session);
-        // If the server thinks we are generating or playing, but we are in INPUT state (e.g. refresh),
-        // we might want to recover. For now, we mainly use this to ensure we don't overwrite a running session.
-        // Recovery logic for complex audio state is hard, so we stick to input/reset handling.
-    });
+    // COMMAND: PLAY
+    socket.on('command-play', async (payload: { sessionId: string }) => {
+        const { sessionId } = payload;
+        console.log('Received command-play:', sessionId);
 
-    socket.on('generate-horoscope', (data: UserDetails) => {
-      console.log('Display received generation request', data);
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'form-data-received', data.name);
-      }
-      handleFormSubmit(data);
-    });
+        handleReset();
+        setCurrentSessionId(sessionId);
 
-    socket.on('operator-audio-control', (command: 'play' | 'pause' | 'reset') => {
-        console.log('Display received audio control command:', command);
-        
-        // Use ref to check current state safely
-        const current = appStateRef.current;
+        setAppState(AppState.PLAYING);
+        setIsAudioPlayingControlled(true);
 
-        if (current === AppState.PLAYING || current === AppState.READY_TO_PLAY) {
-            if (command === 'play') {
-                setIsAudioPlayingControlled(true);
-            } else if (command === 'pause') {
-                setIsAudioPlayingControlled(false);
-            } else if (command === 'reset') {
-                handleReset();
+        // 1. Load Visuals
+        try {
+            const textUrl = `${SOCKET_URL}/sessions/${sessionId}/horoscope.txt`;
+            console.log("Fetching Text:", textUrl);
+            const textRes = await fetch(textUrl);
+
+            if (textRes.ok) {
+                const text = await textRes.text();
+                setHoroscopeText(text);
+            } else {
+                console.error("Text fetch failed:", textRes.status);
+                setHoroscopeText("The stars are silent... (Text not found)");
             }
-        } else if (command === 'reset') { 
-            handleReset();
+
+            const imageUrl = `${SOCKET_URL}/sessions/${sessionId}/vision.png`;
+            console.log("Setting Image:", imageUrl);
+            setProphecyImageUrl(imageUrl);
+
+            try {
+                const metaRes = await fetch(`${SOCKET_URL}/sessions/${sessionId}/meta.json`);
+                if (metaRes.ok) {
+                    const meta = await metaRes.json();
+                    setUserDetails(meta.userDetails);
+                }
+            } catch(e) { /* ignore */ }
+
+        } catch (e) {
+            console.error("Visuals failed to load", e);
         }
+
+        // 2. Load Audio
+        try {
+            const ctx = getAudioContext();
+            if (ctx.state === 'suspended') {
+                try { await ctx.resume(); } catch (e) { console.warn("Audio Context resume failed", e); }
+            }
+
+            const audioUrl = `${SOCKET_URL}/sessions/${sessionId}/prophecy.wav`;
+            console.log("Fetching Audio:", audioUrl);
+            const audioRes = await fetch(audioUrl);
+
+            if (audioRes.ok) {
+                const audioBlob = await audioRes.blob();
+                if (audioBlob.size > 1000) {
+                    const audioArrayBuffer = await audioBlob.arrayBuffer();
+                    const decodedBuffer = await ctx.decodeAudioData(audioArrayBuffer);
+                    setAudioBuffer(decodedBuffer);
+                    console.log("Audio loaded successfully");
+                } else {
+                    console.warn("Audio file is too small/empty");
+                }
+            } else {
+                console.warn("Audio file 404");
+            }
+        } catch (e) {
+            console.error("Audio failed to load/decode", e);
+        }
+    });
+
+    socket.on('command-stop', () => {
+        setIsAudioPlayingControlled(false);
+        handleReset();
     });
 
     return () => {
       socket.disconnect();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Empty dependency array = Runs once on mount!
+  }, []);
 
-  useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | undefined;
-    const start = processingStart;
+  // ─── RENDER ─────────────────────────────────────────────────────────
 
-    if ((appState === AppState.GENERATING_TEXT || appState === AppState.GENERATING_AUDIO) && start) {
-      interval = setInterval(() => {
-        setElapsedTime((Date.now() - start) / 1000);
-      }, 50);
-    }
-    return () => clearInterval(interval);
-  }, [appState, processingStart]);
-
-  const handleFormSubmit = async (details: UserDetails) => {
-    setUserDetails(details);
-    setAppState(AppState.GENERATING_TEXT);
-    setProphecyImageUrl(null); 
-    setProcessingStart(Date.now()); 
-    setElapsedTime(0);
-    setFinalGenerationTime(null);
-    setErrorMsg('');
-    setIsAudioPlayingControlled(false); 
-    
-    if (socketRef.current) {
-        socketRef.current.emit('display-session-status', 'generating-text', details.name);
-    }
-
-    const ctx = getAudioContext();
-    if (ctx.state === 'suspended') {
-      try {
-        await ctx.resume();
-      } catch (e) {
-        console.warn("Could not resume audio context", e);
-      }
-    }
-
-    const startTime = Date.now();
-
-    try {
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'gemini-text-request-sent', details.name);
-      }
-      const textPromise = withTimeout(generateHoroscopeText(details), 60000, "Text generation timed out"); // 60s timeout
-      
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'gemini-image-request-sent', details.name);
-      }
-      const imagePromise = withTimeout(generateProphecyImage(details), 45000, "Image generation timed out").catch(e => {
-        console.error("Image generation failed silently", e);
-        return null;
-      }); // 45s timeout
-
-      const text = await textPromise;
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'gemini-text-response-received', details.name);
-      }
-      setHoroscopeText(text);
-      setAppState(AppState.GENERATING_AUDIO); 
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'generating-audio', details.name);
-      }
-
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'gemini-audio-request-sent', details.name);
-      }
-      const audioPromise = withTimeout(generateHoroscopeAudio(text, details.gender, ctx), 200000, "Audio generation timed out"); // 200s timeout
-      
-      const buffer = await audioPromise;
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'gemini-audio-response-received', details.name);
-      }
-      setAudioBuffer(buffer);
-      
-      const endTime = Date.now();
-      setFinalGenerationTime((endTime - startTime) / 1000);
-
-      imagePromise.then(url => {
-        if (url) {
-            setProphecyImageUrl(url);
-            if (socketRef.current) {
-                socketRef.current.emit('display-session-status', 'gemini-image-response-received', details.name);
-            }
-        }
-      });
-
-      setAppState(AppState.PLAYING); 
-      setIsAudioPlayingControlled(true); 
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'playing', details.name);
-      }
-
-    } catch (err: any) {
-      console.error(err);
-      let errorMessage = "Failed to contact the celestial spirits.";
-      if (err instanceof TimeoutError) {
-          errorMessage = err.message + ". Please try again.";
-      } else if (err.message) {
-          errorMessage = err.message;
-      }
-      setErrorMsg(errorMessage);
-      setAppState(AppState.ERROR);
-      setIsAudioPlayingControlled(false); 
-      if (socketRef.current) {
-          socketRef.current.emit('display-session-status', 'error', errorMessage);
-      }
-    }
-  };
+  const isIdle = appState === AppState.INPUT;
+  const isPlaying = appState === AppState.PLAYING;
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-slate-900 via-[#1a103d] to-black flex flex-col items-center p-4 md:p-8 relative overflow-hidden">
-      
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-purple-900/20 rounded-full blur-[120px] animate-pulse"></div>
-        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-indigo-900/20 rounded-full blur-[120px] animate-pulse"></div>
-      </div>
+    <div className="fixed inset-0 overflow-hidden select-none cursor-default"
+         style={{ background: isPlaying
+           ? 'radial-gradient(ellipse at center, #1a0f00 0%, #0c0a15 40%, #000000 100%)'
+           : 'radial-gradient(ellipse at center, #1e1b4b 0%, #0f0a2a 40%, #000000 100%)'
+         }}>
 
-      <header className="relative z-10 w-full max-w-5xl flex justify-between items-center mb-8 md:mb-12">
-        <div className="flex items-center gap-3">
-          <div className="bg-white/10 p-2 rounded-lg backdrop-blur-sm border border-white/10 shadow-lg shadow-purple-500/20">
-            <Stars className="text-amber-400 w-8 h-8" />
+      {/* ═══════════════ IDLE: ATTRACT LOOP ═══════════════ */}
+      {isIdle && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center"
+             style={{ animation: 'fadeIn 1s ease-out' }}>
+
+          {/* Floating particles */}
+          {IDLE_PARTICLES.map(p => (
+            <div key={p.id} className="absolute rounded-full pointer-events-none"
+              style={{
+                left: p.left, top: p.top,
+                width: p.size, height: p.size,
+                backgroundColor: p.color,
+                boxShadow: `0 0 ${p.size * 2}px ${p.color}`,
+                animation: `float ${p.duration}s ease-in-out ${p.delay}s infinite alternate`,
+                opacity: 0.6,
+              }}
+            />
+          ))}
+
+          {/* Light rays */}
+          <div className="absolute inset-0 pointer-events-none" style={{ animation: 'rays 30s linear infinite' }}>
+            {[0, 72, 144, 216, 288].map((angle) => (
+              <div key={angle} className="absolute top-1/2 left-1/2 origin-bottom-left"
+                style={{
+                  width: '200vw', height: '2px',
+                  background: 'linear-gradient(90deg, rgba(251,191,36,0.15) 0%, transparent 60%)',
+                  transform: `rotate(${angle}deg)`,
+                  filter: 'blur(2px)',
+                }}
+              />
+            ))}
           </div>
-          <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">Divya Drishti</h1>
-            <p className="text-xs text-indigo-300 font-medium tracking-widest uppercase">Kiosk Display</p>
+
+          {/* Outer rotating ring */}
+          <div className="absolute rounded-full border-2 border-dashed pointer-events-none"
+            style={{
+              width: '520px', height: '520px',
+              borderColor: 'rgba(251,191,36,0.25)',
+              animation: 'spin 60s linear infinite',
+            }}>
+            {/* Glowing dots on the ring */}
+            {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map(deg => (
+              <div key={deg} className="absolute"
+                style={{
+                  width: 8, height: 8,
+                  borderRadius: '50%',
+                  backgroundColor: '#fbbf24',
+                  boxShadow: '0 0 12px #fbbf24, 0 0 24px rgba(251,191,36,0.4)',
+                  top: '50%', left: '50%',
+                  transform: `rotate(${deg}deg) translateY(-260px) translate(-50%, -50%)`,
+                  animation: `shimmer 3s ease-in-out ${deg / 60}s infinite alternate`,
+                }}
+              />
+            ))}
           </div>
+
+          {/* Inner counter-rotating ring */}
+          <div className="absolute rounded-full border border-dashed pointer-events-none"
+            style={{
+              width: '360px', height: '360px',
+              borderColor: 'rgba(129,140,248,0.2)',
+              animation: 'spin 40s linear infinite reverse',
+            }}
+          />
+
+          {/* Central pulsing star */}
+          <div className="relative z-10 flex items-center justify-center" style={{ animation: 'breathe 4s ease-in-out infinite' }}>
+            <div className="absolute w-40 h-40 rounded-full"
+              style={{
+                background: 'radial-gradient(circle, rgba(251,191,36,0.4) 0%, transparent 70%)',
+                animation: 'shimmer 3s ease-in-out infinite alternate',
+              }}
+            />
+            <Stars className="w-28 h-28 text-amber-200 relative z-10"
+              style={{
+                filter: 'drop-shadow(0 0 30px rgba(251,191,36,0.7)) drop-shadow(0 0 60px rgba(251,191,36,0.3))',
+              }}
+            />
+          </div>
+
+          {/* Title: Telugu */}
+          <h1 className="relative z-10 mt-16 text-6xl md:text-8xl font-bold text-center leading-tight"
+            style={{
+              fontFamily: "'Noto Sans Telugu', sans-serif",
+              background: 'linear-gradient(180deg, #fde68a 0%, #f59e0b 50%, #b45309 100%)',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              filter: 'drop-shadow(0 0 20px rgba(251,191,36,0.3))',
+              animation: 'breathe 5s ease-in-out infinite',
+            }}>
+            దివ్య దృష్టి
+          </h1>
+
+          {/* Subtitle */}
+          <p className="relative z-10 mt-6 text-lg md:text-xl tracking-[0.35em] uppercase font-light text-indigo-300/70"
+            style={{ animation: 'shimmer 4s ease-in-out infinite alternate' }}>
+            Discover Your Destiny
+          </p>
+
+          {/* Bottom tagline */}
+          <p className="absolute bottom-8 text-xs tracking-[0.2em] uppercase text-indigo-400/30">
+            Powered by Vedic AI
+          </p>
         </div>
-        <div className="flex items-center gap-4">
-            <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium border ${isConnected ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' : 'bg-red-500/10 border-red-500/20 text-red-400'}`}>
-                <Wifi className="w-3 h-3" />
-                {isConnected ? 'Connected' : 'Disconnected'}
-            </div>
+      )}
 
-            {userDetails && appState !== AppState.INPUT && (
-            <div className="hidden md:block text-right">
-                <div className="text-sm text-indigo-200">Current Session</div>
-                <div className="font-semibold text-white">{userDetails.name}</div>
-                {finalGenerationTime && (
-                <div className="text-xs text-emerald-400 font-mono mt-1 animate-in fade-in">
-                    Gen Time: {finalGenerationTime.toFixed(2)}s
-                </div>
-                )}
-            </div>
-            )}
-        </div>
-      </header>
+      {/* ═══════════════ PLAYING: SESSION ACTIVE ═══════════════ */}
+      {isPlaying && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center"
+             style={{ animation: 'fadeInZoom 1s ease-out' }}>
 
-      <main className="relative z-10 w-full max-w-6xl flex-1 flex flex-col items-center justify-center">
-        
-        {appState === AppState.INPUT && (
-          <div className="w-full animate-in fade-in slide-in-from-bottom-8 duration-700 max-w-lg text-center p-8 bg-white/5 backdrop-blur-md rounded-3xl border border-white/10 shadow-2xl">
-            <div className="flex justify-center mb-6">
-                <div className="w-32 h-32 rounded-full bg-indigo-500/20 flex items-center justify-center animate-[pulse_3s_ease-in-out_infinite] shadow-[0_0_30px_rgba(99,102,241,0.3)]">
-                    <Stars className="w-16 h-16 text-indigo-300" />
-                </div>
-            </div>
-            <h2 className="text-4xl font-bold text-white mb-3 tracking-tight">Awaiting Seeker</h2>
-            <p className="text-xl text-indigo-200/80">
-              The stars are aligning... <br/>
-              <span className="text-sm text-indigo-400 mt-2 block">Please provide details via the Operator Console.</span>
-            </p>
-          </div>
-        )}
+          {/* Floating golden particles (incense-like, rising upward) */}
+          {PLAYING_PARTICLES.map(p => (
+            <div key={p.id} className="absolute rounded-full pointer-events-none"
+              style={{
+                left: p.left, bottom: p.bottom,
+                width: p.size, height: p.size,
+                backgroundColor: p.color,
+                boxShadow: `0 0 ${p.size * 3}px ${p.color}`,
+                animation: `rise ${p.duration}s ease-in ${p.delay}s infinite`,
+                opacity: 0.5,
+              }}
+            />
+          ))}
 
-        {(appState === AppState.GENERATING_TEXT || appState === AppState.GENERATING_AUDIO) && (
-           <div className="flex flex-col items-center justify-center space-y-10 animate-in fade-in duration-500 w-full">
-             <div className="relative">
-               {/* Glowing Background Ring */}
-               <div className="absolute inset-0 bg-amber-500 blur-2xl opacity-20 animate-pulse scale-150"></div>
-               
-               {/* Center Loader */}
-               <div className="relative z-10 bg-black/40 p-8 rounded-full border border-amber-500/30 backdrop-blur-xl shadow-[0_0_50px_rgba(245,158,11,0.2)]">
-                  <Loader2 className="w-24 h-24 text-amber-500 animate-[spin_3s_linear_infinite]" />
-               </div>
-             </div>
-             
-             <div className="text-center space-y-4 max-w-2xl">
-               <h2 className="text-4xl md:text-5xl font-bold text-white tracking-tight animate-pulse">
-                 {appState === AppState.GENERATING_TEXT ? 'Consulting the Stars...' : 'Synthesizing Voice...'}
-               </h2>
-               <p className="text-indigo-200 text-xl font-light tracking-wide">
-                 {appState === AppState.GENERATING_TEXT 
-                   ? `Analyzing birth chart alignment for ${userDetails?.name}...` 
-                   : 'Converting divine predictions to speech...'}
-               </p>
-             </div>
-             
-             <div className="mt-8 flex items-center gap-4 text-indigo-300 bg-black/40 px-8 py-4 rounded-full border border-indigo-500/30 shadow-2xl backdrop-blur-md">
-               <Timer className="w-6 h-6 animate-pulse text-amber-400" />
-               <span className="font-mono text-2xl text-white font-bold min-w-[4ch] text-center">
-                 {elapsedTime.toFixed(2)}s
-               </span>
-             </div>
-           </div>
-        )}
+          {/* Corner decorations */}
+          <div className="absolute top-6 left-6 w-20 h-20 border-t-2 border-l-2 border-amber-500/20 rounded-tl-lg" />
+          <div className="absolute top-6 right-6 w-20 h-20 border-t-2 border-r-2 border-amber-500/20 rounded-tr-lg" />
+          <div className="absolute bottom-6 left-6 w-20 h-20 border-b-2 border-l-2 border-amber-500/20 rounded-bl-lg" />
+          <div className="absolute bottom-6 right-6 w-20 h-20 border-b-2 border-r-2 border-amber-500/20 rounded-br-lg" />
 
-        {appState === AppState.ERROR && (
-          <div className="text-center space-y-6 bg-red-500/10 p-10 rounded-3xl border border-red-500/20 max-w-lg shadow-2xl backdrop-blur-xl">
-             <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Wifi className="w-8 h-8 text-red-400" />
-             </div>
-             <h2 className="text-2xl font-bold text-red-400">Connection Interrupted</h2>
-             <p className="text-red-200 text-lg">{errorMsg}</p>
-             <button 
-               onClick={handleReset}
-               className="px-8 py-3 bg-red-600 hover:bg-red-500 text-white rounded-xl transition-colors font-semibold shadow-lg hover:shadow-red-500/25"
-             >
-               Reset Display
-             </button>
-          </div>
-        )}
+          {/* Rotating aura ring around image */}
+          <div className="absolute rounded-full border-2 border-dashed pointer-events-none"
+            style={{
+              width: '580px', height: '580px',
+              borderColor: 'rgba(251,191,36,0.15)',
+              animation: 'spin 45s linear infinite',
+            }}
+          />
 
-        {(appState === AppState.READY_TO_PLAY || appState === AppState.PLAYING) && audioBuffer && (
-          <div className="w-full flex flex-col md:flex-row items-center justify-center gap-12 animate-in zoom-in-95 duration-700">
-             
-             {/* LEFT SIDE: PROPHECY IMAGE */}
-             <div className="w-full md:w-[400px] flex flex-col gap-6 perspective-1000">
-                <div className="relative aspect-square w-full rounded-3xl overflow-hidden border border-white/20 bg-black/40 shadow-[0_20px_50px_rgba(0,0,0,0.5)] group transform hover:rotate-y-2 transition-transform duration-500">
+          {/* Prophecy image with ornate frame */}
+          <div className="relative z-10" style={{ animation: 'breathe 6s ease-in-out infinite' }}>
+            {/* Golden aura glow behind image */}
+            <div className="absolute -inset-8 rounded-3xl"
+              style={{
+                background: 'radial-gradient(circle, rgba(251,191,36,0.2) 0%, transparent 70%)',
+                animation: 'shimmer 4s ease-in-out infinite alternate',
+              }}
+            />
+
+            {/* Ornate double border frame */}
+            <div className="relative rounded-2xl p-1"
+              style={{
+                background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
+                boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
+              }}>
+              <div className="rounded-xl p-1 bg-black/80">
+                <div className="relative overflow-hidden rounded-lg"
+                  style={{ width: '500px', height: '500px' }}>
                   {prophecyImageUrl ? (
-                    <img 
-                      src={prophecyImageUrl} 
-                      alt="Prophecy Vision" 
-                      className="w-full h-full object-cover transition-transform duration-[2000ms] hover:scale-110 animate-in fade-in duration-1000"
+                    <img
+                      src={prophecyImageUrl}
+                      alt="Divine Vision"
+                      className="w-full h-full object-cover"
+                      style={{ animation: 'slowZoom 60s ease-in-out infinite alternate' }}
                     />
                   ) : (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-indigo-300/50 bg-slate-900/50">
-                      <ImageIcon className="w-16 h-16 mb-4 animate-pulse opacity-50" />
-                      <span className="text-sm uppercase tracking-widest font-medium">Manifesting Vision...</span>
+                    <div className="w-full h-full flex items-center justify-center bg-slate-900/80">
+                      <Loader2 className="w-16 h-16 text-amber-400/50 animate-spin" />
                     </div>
                   )}
-                  
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent flex flex-col justify-end p-8">
-                    <h3 className="text-white font-bold text-3xl leading-tight mb-1">
-                      {userDetails?.name !== 'Guest' ? userDetails?.name : 'The Seeker'}
-                    </h3>
-                    <p className="text-amber-400/80 text-sm font-medium tracking-wider uppercase">{userDetails?.profession || 'Devotee'}</p>
-                  </div>
                 </div>
-                
-                <div className="bg-white/5 border border-white/10 rounded-2xl p-6 text-center backdrop-blur-md">
-                   <p className="text-xs text-indigo-300 font-bold uppercase tracking-[0.2em] mb-2">Kala Gnanam</p>
-                   <p className="text-slate-300 italic font-light">"Visualize this form while listening to the voice of Rudranna."</p>
-                </div>
-             </div>
-
-             {/* RIGHT SIDE: AUDIO PLAYER & VISUALIZER */}
-             <div className="w-full md:w-1/2 flex flex-col items-center">
-                
-                {/* Glowing Headphones Icon */}
-                <div className="mb-10 relative group cursor-pointer" onClick={() => {
-                   // Optional: Click to replay logic if needed, or just visual
-                }}>
-                   <div className="absolute inset-0 bg-indigo-500 blur-[60px] opacity-40 group-hover:opacity-60 transition-opacity duration-500 animate-pulse"></div>
-                   <div className="relative z-10 bg-black/40 p-10 rounded-full border border-indigo-500/50 backdrop-blur-xl shadow-[0_0_60px_rgba(99,102,241,0.3)] group-hover:scale-105 transition-transform duration-300">
-                      <Headphones className="w-20 h-20 text-indigo-400 group-hover:text-white transition-colors duration-300" />
-                   </div>
-                   {/* Orbiting particles (simulated with dots) */}
-                   <div className="absolute -top-4 left-1/2 w-2 h-2 bg-amber-400 rounded-full shadow-[0_0_10px_#fbbf24] animate-[spin_4s_linear_infinite_reverse] origin-[0_60px]"></div>
-                </div>
-
-                <div className="w-full bg-white/5 border border-white/10 rounded-3xl p-8 backdrop-blur-md shadow-2xl relative overflow-hidden">
-                    <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-500 via-purple-500 to-amber-500"></div>
-                    
-                    <div className="flex items-center gap-4 mb-6">
-                        <Music className="w-6 h-6 text-purple-400" />
-                        <h3 className="text-xl font-semibold text-white">Audio Prediction</h3>
-                    </div>
-
-                    <AudioPlayer 
-                      audioBuffer={audioBuffer} 
-                      text={horoscopeText} 
-                      onReset={handleReset} 
-                      isPlayingControlled={isAudioPlayingControlled} 
-                      onPlaybackStatusChange={handlePlaybackStatusChange} 
-                      audioContext={getAudioContext()}
-                    />
-                </div>
-             </div>
+              </div>
+            </div>
           </div>
+
+          {/* Customer name */}
+          <h2 className="relative z-10 mt-10 text-4xl md:text-5xl font-bold text-center"
+            style={{
+              fontFamily: "'Noto Sans Telugu', serif",
+              color: '#fbbf24',
+              textShadow: '0 0 20px rgba(251,191,36,0.4)',
+              animation: 'breathe 5s ease-in-out infinite',
+            }}>
+            {userDetails?.name && userDetails.name !== 'Guest' ? userDetails.name : ''}
+          </h2>
+
+          {/* Status text */}
+          <p className="relative z-10 mt-4 text-base tracking-wider text-amber-300/60"
+            style={{
+              fontFamily: "'Noto Sans Telugu', sans-serif",
+              animation: 'shimmer 3s ease-in-out infinite alternate',
+            }}>
+            దివ్య సంప్రదింపు జరుగుతోంది...
+          </p>
+
+          <p className="relative z-10 mt-2 text-sm tracking-[0.2em] uppercase text-amber-200/30">
+            Divine Consultation in Progress
+          </p>
+        </div>
+      )}
+
+      {/* ═══════════════ HIDDEN AUDIO PLAYER ═══════════════ */}
+      <div className="hidden">
+        {audioBuffer && (
+          <AudioPlayer
+            audioBuffer={audioBuffer}
+            text={horoscopeText}
+            onReset={handleReset}
+            isPlayingControlled={isAudioPlayingControlled}
+            onPlaybackStatusChange={handlePlaybackStatusChange}
+            audioContext={getAudioContext()}
+          />
         )}
+      </div>
 
-      </main>
-
-      <footer className="relative z-10 w-full text-center py-6 text-indigo-400/40 text-sm mt-auto">
-        &copy; {new Date().getFullYear()} Vedic Tech Solutions. All calculations provided by Gemini AI.
-      </footer>
-
+      {/* ═══════════════ CSS ANIMATIONS ═══════════════ */}
       <style>{`
-        @keyframes bounce {
-          0%, 100% { transform: scaleY(0.1); }
-          50% { transform: scaleY(1); }
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+
+        @keyframes float {
+          0% { transform: translate(0, 0); opacity: 0.3; }
+          50% { opacity: 0.8; }
+          100% { transform: translate(${Math.random() > 0.5 ? '' : '-'}30px, -40px); opacity: 0.3; }
+        }
+
+        @keyframes shimmer {
+          0% { opacity: 0.4; }
+          100% { opacity: 1; }
+        }
+
+        @keyframes breathe {
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.05); }
+        }
+
+        @keyframes slowZoom {
+          0% { transform: scale(1); }
+          100% { transform: scale(1.12); }
+        }
+
+        @keyframes rise {
+          0% {
+            transform: translateY(0) translateX(0);
+            opacity: 0;
+          }
+          10% {
+            opacity: 0.6;
+          }
+          90% {
+            opacity: 0.2;
+          }
+          100% {
+            transform: translateY(-100vh) translateX(${Math.random() > 0.5 ? '' : '-'}40px);
+            opacity: 0;
+          }
+        }
+
+        @keyframes rays {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+
+        @keyframes fadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+
+        @keyframes fadeInZoom {
+          from { opacity: 0; transform: scale(0.95); }
+          to { opacity: 1; transform: scale(1); }
         }
       `}</style>
     </div>
