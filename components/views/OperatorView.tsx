@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { UserDetails, Session } from '../../types';
 import OperatorForm from '../OperatorForm';
-import { Wifi, Layers, PlusCircle, Play, Square, Trash2, Clock, CheckCircle, Loader2, Volume2, Zap, Timer, RotateCcw } from 'lucide-react';
+import { Wifi, Layers, PlusCircle, Play, Square, Trash2, Clock, CheckCircle, Loader2, Volume2, Zap, Timer, RotateCcw, FileText, X } from 'lucide-react';
 
 const SOCKET_URL = window.location.port === '3000' ? window.location.origin : `http://${window.location.hostname}:3000`;
 
@@ -24,6 +24,8 @@ const OperatorView: React.FC = () => {
   const [playbackStatus, setPlaybackStatus] = useState<{ isPlaying: boolean, currentTime: number, duration: number, sessionId: string } | null>(null);
   const [lastAddedName, setLastAddedName] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now()); // For live elapsed timers
+  const [viewingTextSessionId, setViewingTextSessionId] = useState<string | null>(null);
+  const [horoscopeText, setHoroscopeText] = useState<string>('');
 
   const socketRef = useRef<any>(null);
 
@@ -90,6 +92,22 @@ const OperatorView: React.FC = () => {
       if (confirm('Remove this session from queue?')) {
           socketRef.current?.emit('remove-from-queue', sessionId);
       }
+  };
+
+  const handleViewText = async (sessionId: string) => {
+    setViewingTextSessionId(sessionId);
+    setHoroscopeText('Loading...');
+    try {
+      const res = await fetch(`${SOCKET_URL}/sessions/${sessionId}/horoscope.txt`);
+      if (res.ok) {
+        const text = await res.text();
+        setHoroscopeText(text);
+      } else {
+        setHoroscopeText('Text not available');
+      }
+    } catch (e) {
+      setHoroscopeText('Failed to load');
+    }
   };
 
   // Split queue into two groups
@@ -308,6 +326,17 @@ const OperatorView: React.FC = () => {
                               </div>
 
                               <div className="flex items-center gap-2">
+                                {/* View Text button (for ready/completed/playing sessions) */}
+                                {(session.status === 'ready' || session.status === 'completed' || session.status === 'playing') && (
+                                  <button
+                                    onClick={() => handleViewText(session.id)}
+                                    className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                                    title="View Horoscope Text"
+                                  >
+                                    <FileText className="w-4 h-4" />
+                                  </button>
+                                )}
+
                                 {session.status === 'ready' && (
                                   <button
                                     onClick={() => handlePlay(session.id)}
@@ -354,6 +383,48 @@ const OperatorView: React.FC = () => {
               </div>
           )}
       </main>
+
+      {/* Text Viewer Modal */}
+      {viewingTextSessionId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+             onClick={() => setViewingTextSessionId(null)}>
+          <div className="w-full max-w-2xl bg-slate-800 rounded-2xl border border-slate-700 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
+               onClick={(e) => e.stopPropagation()}>
+            {/* Header */}
+            <div className="flex items-center justify-between p-4 border-b border-slate-700 bg-gradient-to-r from-indigo-600 to-purple-600">
+              <div className="flex items-center gap-3">
+                <FileText className="w-5 h-5 text-white" />
+                <h3 className="text-lg font-bold text-white">Horoscope Text</h3>
+              </div>
+              <button
+                onClick={() => setViewingTextSessionId(null)}
+                className="p-2 hover:bg-white/10 rounded-lg transition-colors text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Content */}
+            <div className="p-6 max-h-[70vh] overflow-y-auto">
+              <div className="prose prose-invert max-w-none">
+                <p className="text-base leading-relaxed text-slate-200 whitespace-pre-wrap font-telugu">
+                  {horoscopeText}
+                </p>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-slate-700 flex justify-end">
+              <button
+                onClick={() => setViewingTextSessionId(null)}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

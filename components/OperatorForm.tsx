@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { UserDetails } from '../types';
-import { User, MapPin, Sparkles, Dices, ToggleLeft, ToggleRight, UserCircle2, Zap, Briefcase, HeartHandshake } from 'lucide-react';
+import { User, MapPin, Sparkles, Dices, ToggleLeft, ToggleRight, UserCircle2, Zap, Briefcase, HeartHandshake, Image } from 'lucide-react';
 
 interface OperatorFormProps {
   onSubmit: (details: UserDetails) => void;
@@ -18,6 +18,7 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
     profession: '',
     problem: '',
     age: 30,
+    generateImage: true,
   });
 
   // Quick Form State
@@ -26,6 +27,7 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
   const [quickProfession, setQuickProfession] = useState<string>('General / Other');
   const [isCustomProfession, setIsCustomProfession] = useState<boolean>(false);
   const [quickProblem, setQuickProblem] = useState<string>('');
+  const [quickGenerateImage, setQuickGenerateImage] = useState<boolean>(true);
 
   const commonProfessions = [
     "General / Other",
@@ -82,7 +84,8 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
         gender: quickGender,
         age: quickAge,
         profession: quickProfession || 'General',
-        problem: quickProblem
+        problem: quickProblem,
+        generateImage: quickGenerateImage
       });
     }
   };
@@ -370,6 +373,44 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
 
            </div>
         )}
+
+        {/* Image Generation Toggle (Both Modes) */}
+        <div className="pt-4 border-t border-slate-700/50">
+          <label className="flex items-center justify-between cursor-pointer group">
+            <div className="flex items-center gap-3">
+              <div className={`p-2 rounded-lg transition-colors ${(mode === 'detailed' ? formData.generateImage : quickGenerateImage) ? 'bg-purple-600/20 text-purple-400' : 'bg-slate-700/30 text-slate-500'}`}>
+                <Image className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-white">Generate Prophecy Image</p>
+                <p className="text-xs text-slate-400">Show AI visual or sacred geometry</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (mode === 'detailed') {
+                  setFormData(prev => ({ ...prev, generateImage: !prev.generateImage }));
+                } else {
+                  setQuickGenerateImage(!quickGenerateImage);
+                }
+              }}
+              className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors ${
+                (mode === 'detailed' ? formData.generateImage : quickGenerateImage)
+                  ? 'bg-purple-600'
+                  : 'bg-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                  (mode === 'detailed' ? formData.generateImage : quickGenerateImage)
+                    ? 'translate-x-8'
+                    : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
+        </div>
 
         <button
           type="submit"

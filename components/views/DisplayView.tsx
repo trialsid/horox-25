@@ -36,6 +36,7 @@ const DisplayView: React.FC = () => {
   const [horoscopeText, setHoroscopeText] = useState<string>('');
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
   const [prophecyImageUrl, setProphecyImageUrl] = useState<string | null>(null);
+  const [imageLoadError, setImageLoadError] = useState<boolean>(false);
 
   const [isConnected, setIsConnected] = useState(false);
   const [isAudioPlayingControlled, setIsAudioPlayingControlled] = useState(false);
@@ -86,6 +87,7 @@ const DisplayView: React.FC = () => {
     setHoroscopeText('');
     setAudioBuffer(null);
     setProphecyImageUrl(null);
+    setImageLoadError(false);
     setIsAudioPlayingControlled(false);
   };
 
@@ -129,7 +131,21 @@ const DisplayView: React.FC = () => {
 
             const imageUrl = `${SOCKET_URL}/sessions/${sessionId}/vision.png`;
             console.log("Setting Image:", imageUrl);
-            setProphecyImageUrl(imageUrl);
+            // Check if image exists
+            try {
+                const imgCheck = await fetch(imageUrl, { method: 'HEAD' });
+                if (imgCheck.ok) {
+                    setProphecyImageUrl(imageUrl);
+                    setImageLoadError(false);
+                } else {
+                    console.log("Image not generated for this session");
+                    setProphecyImageUrl(null);
+                    setImageLoadError(true);
+                }
+            } catch {
+                setProphecyImageUrl(null);
+                setImageLoadError(true);
+            }
 
             try {
                 const metaRes = await fetch(`${SOCKET_URL}/sessions/${sessionId}/meta.json`);
@@ -334,9 +350,9 @@ const DisplayView: React.FC = () => {
             }}
           />
 
-          {/* Prophecy image with ornate frame */}
+          {/* Prophecy image OR fallback animation */}
           <div className="relative z-10" style={{ animation: 'breathe 6s ease-in-out infinite' }}>
-            {/* Golden aura glow behind image */}
+            {/* Golden aura glow */}
             <div className="absolute -inset-8 rounded-3xl"
               style={{
                 background: 'radial-gradient(circle, rgba(251,191,36,0.2) 0%, transparent 70%)',
@@ -344,30 +360,113 @@ const DisplayView: React.FC = () => {
               }}
             />
 
-            {/* Ornate double border frame */}
-            <div className="relative rounded-2xl p-1"
-              style={{
-                background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
-                boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
-              }}>
-              <div className="rounded-xl p-1 bg-black/80">
-                <div className="relative overflow-hidden rounded-lg"
-                  style={{ width: '500px', height: '500px' }}>
-                  {prophecyImageUrl ? (
+            {prophecyImageUrl && !imageLoadError ? (
+              /* Ornate double border frame with image */
+              <div className="relative rounded-2xl p-1"
+                style={{
+                  background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
+                  boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
+                }}>
+                <div className="rounded-xl p-1 bg-black/80">
+                  <div className="relative overflow-hidden rounded-lg"
+                    style={{ width: '500px', height: '500px' }}>
                     <img
                       src={prophecyImageUrl}
                       alt="Divine Vision"
                       className="w-full h-full object-cover"
                       style={{ animation: 'slowZoom 60s ease-in-out infinite alternate' }}
+                      onError={() => setImageLoadError(true)}
                     />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-900/80">
-                      <Loader2 className="w-16 h-16 text-amber-400/50 animate-spin" />
-                    </div>
-                  )}
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              /* Fallback: Sacred geometry animation */
+              <div className="relative rounded-2xl p-1"
+                style={{
+                  background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
+                  boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
+                }}>
+                <div className="rounded-xl p-1 bg-black/80">
+                  <div className="relative overflow-hidden rounded-lg flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900"
+                    style={{ width: '500px', height: '500px' }}>
+
+                    {/* Rotating mandala layers */}
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      {/* Outer ring */}
+                      <div className="absolute rounded-full border-2 border-amber-500/20"
+                        style={{
+                          width: '420px', height: '420px',
+                          animation: 'spin 30s linear infinite',
+                        }}>
+                        {[0,45,90,135,180,225,270,315].map(deg => (
+                          <div key={deg} className="absolute w-3 h-3 bg-amber-400/40 rounded-full"
+                            style={{
+                              top: '50%', left: '50%',
+                              transform: `rotate(${deg}deg) translateY(-210px) translate(-50%, -50%)`,
+                              boxShadow: '0 0 10px rgba(251,191,36,0.5)',
+                              animation: 'shimmer 2s ease-in-out infinite alternate',
+                              animationDelay: `${deg / 100}s`,
+                            }}
+                          />
+                        ))}
+                      </div>
+
+                      {/* Middle ring */}
+                      <div className="absolute rounded-full border-2 border-dashed border-indigo-400/20"
+                        style={{
+                          width: '280px', height: '280px',
+                          animation: 'spin 45s linear infinite reverse',
+                        }}
+                      />
+
+                      {/* Inner rotating triangles */}
+                      <div className="absolute"
+                        style={{
+                          width: '180px', height: '180px',
+                          animation: 'spin 20s linear infinite',
+                        }}>
+                        {[0,120,240].map(deg => (
+                          <div key={deg} className="absolute border-l-2 border-r-2 border-t-2 border-amber-500/30"
+                            style={{
+                              width: '0', height: '0',
+                              borderLeft: '90px solid transparent',
+                              borderRight: '90px solid transparent',
+                              borderTop: '156px solid rgba(251,191,36,0.1)',
+                              top: '50%', left: '50%',
+                              transformOrigin: 'center 104px',
+                              transform: `translate(-50%, -50%) rotate(${deg}deg)`,
+                            }}
+                          />
+                        ))}
+                      </div>
+
+                      {/* Central pulsing om or star */}
+                      <Stars className="w-20 h-20 text-amber-300 z-10"
+                        style={{
+                          filter: 'drop-shadow(0 0 20px rgba(251,191,36,0.8))',
+                          animation: 'breathe 3s ease-in-out infinite',
+                        }}
+                      />
+
+                      {/* Flowing energy particles */}
+                      {Array.from({length: 12}).map((_, i) => (
+                        <div key={i} className="absolute w-2 h-2 bg-amber-400 rounded-full"
+                          style={{
+                            top: '50%', left: '50%',
+                            animation: `orbit${i % 3} ${8 + (i % 4)}s linear infinite`,
+                            animationDelay: `${i * 0.6}s`,
+                            opacity: 0.6,
+                            boxShadow: '0 0 8px rgba(251,191,36,0.8)',
+                          }}
+                        />
+                      ))}
+                    </div>
+
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Customer name */}
@@ -468,6 +567,21 @@ const DisplayView: React.FC = () => {
         @keyframes fadeInZoom {
           from { opacity: 0; transform: scale(0.95); }
           to { opacity: 1; transform: scale(1); }
+        }
+
+        @keyframes orbit0 {
+          0% { transform: translate(-50%, -50%) rotate(0deg) translateX(80px) rotate(0deg); }
+          100% { transform: translate(-50%, -50%) rotate(360deg) translateX(80px) rotate(-360deg); }
+        }
+
+        @keyframes orbit1 {
+          0% { transform: translate(-50%, -50%) rotate(0deg) translateX(120px) rotate(0deg); }
+          100% { transform: translate(-50%, -50%) rotate(360deg) translateX(120px) rotate(-360deg); }
+        }
+
+        @keyframes orbit2 {
+          0% { transform: translate(-50%, -50%) rotate(0deg) translateX(160px) rotate(0deg); }
+          100% { transform: translate(-50%, -50%) rotate(360deg) translateX(160px) rotate(-360deg); }
         }
       `}</style>
     </div>

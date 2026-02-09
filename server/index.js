@@ -142,12 +142,13 @@ function loadPersistedSessions() {
         try {
             const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
 
-            // Check if all required files exist
+            // Check if required files exist (image is optional)
             const hasText = fs.existsSync(path.join(sessionDir, 'horoscope.txt'));
             const hasImage = fs.existsSync(path.join(sessionDir, 'vision.png'));
             const hasAudio = fs.existsSync(path.join(sessionDir, 'prophecy.wav'));
+            const imageWasRequested = meta.userDetails?.generateImage !== false;
 
-            if (hasText && hasImage && hasAudio) {
+            if (hasText && hasAudio && (!imageWasRequested || hasImage)) {
                 // Restore session - mark as 'ready' if it was playing/ready, otherwise keep completed
                 const restoredStatus = (meta.status === 'playing' || meta.status === 'ready') ? 'ready' : 'completed';
                 // Parse audio duration if not stored in meta
@@ -287,33 +288,45 @@ async function processQueue() {
 
     const session = sessionQueue.find(s => s.status === 'pending');
     if (session) {
-        console.log(`[Server] Starting generation job: ${session.userDetails.name}`);
+        console.log(`[Server] Starting generation job: ${session.userDetails.name} (image: ${session.userDetails.generateImage !== false})`);
         isGenerating = true;
         session.status = 'generating';
         session.generationStartedAt = Date.now();
-        session.generationStep = '1/3';
+        const willGenerateImage = session.userDetails.generateImage !== false; // default true
 
         try {
             const sessionDir = path.join(publicDir, 'sessions', session.id);
             if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
-            // 1. TEXT
+            // 1. TEXT (must complete first - needed for audio)
             session.generationStep = '1/3';
             updateStatus(session.id, 'generating', 'Generating horoscope text...');
             const text = await generateHoroscopeText(session.userDetails);
             await fs.promises.writeFile(path.join(sessionDir, 'horoscope.txt'), text, 'utf8');
 
-            // 2. IMAGE
+            // 2 & 3. IMAGE + AUDIO (parallel - independent of each other)
             session.generationStep = '2/3';
-            updateStatus(session.id, 'generating', 'Creating prophecy image...');
-            const imageBuffer = await generateProphecyImage(session.userDetails);
-            await fs.promises.writeFile(path.join(sessionDir, 'vision.png'), imageBuffer);
+            updateStatus(session.id, 'generating', 'Creating image & audio...');
 
-            // 3. AUDIO
-            session.generationStep = '3/3';
-            updateStatus(session.id, 'generating', 'Synthesizing speech audio...');
-            const audioBuffer = await generateHoroscopeAudio(text);
-            await fs.promises.writeFile(path.join(sessionDir, 'prophecy.wav'), audioBuffer);
+            const parallelTasks = [
+                // Audio (always needed)
+                generateHoroscopeAudio(text).then(audioBuffer =>
+                    fs.promises.writeFile(path.join(sessionDir, 'prophecy.wav'), audioBuffer)
+                ),
+            ];
+
+            // Image (optional)
+            if (willGenerateImage) {
+                parallelTasks.push(
+                    generateProphecyImage(session.userDetails).then(imageBuffer =>
+                        fs.promises.writeFile(path.join(sessionDir, 'vision.png'), imageBuffer)
+                    )
+                );
+            } else {
+                console.log(`[Server] Skipping image generation for ${session.userDetails.name}`);
+            }
+
+            await Promise.all(parallelTasks);
 
             // Compute metadata
             session.generationDuration = Math.round((Date.now() - session.generationStartedAt) / 1000);

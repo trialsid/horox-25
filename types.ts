@@ -6,6 +6,7 @@ export interface UserDetails {
   profession?: string; // Added profession
   age?: number; // Added for Quick Mode
   problem?: string; // Added specific problem/worry
+  generateImage?: boolean; // Whether to generate prophecy image (default true)
 }
 
 export enum AppState {
