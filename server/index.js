@@ -369,6 +369,43 @@ function updateStatus(id, status, progressOrError) {
     }
 }
 
+// --- TEST API ENDPOINTS ---
+app.post('/api/test/text', async (req, res) => {
+    try {
+        console.log('[Test API] Text generation requested');
+        const text = await generateHoroscopeText(req.body);
+        res.json({ text });
+    } catch (err) {
+        console.error('[Test API] Text error:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/test/image', async (req, res) => {
+    try {
+        console.log('[Test API] Image generation requested');
+        const imageBuffer = await generateProphecyImage(req.body);
+        const base64 = imageBuffer.toString('base64');
+        res.json({ image: `data:image/png;base64,${base64}` });
+    } catch (err) {
+        console.error('[Test API] Image error:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/test/audio', async (req, res) => {
+    try {
+        console.log('[Test API] Audio generation requested');
+        const { text } = req.body;
+        const wavBuffer = await generateHoroscopeAudio(text);
+        const base64 = wavBuffer.toString('base64');
+        res.json({ audio: base64, mimeType: 'audio/wav' });
+    } catch (err) {
+        console.error('[Test API] Audio error:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // Catch-all: serve index.html for client-side routes (/operator, /test, etc.)
 if (fs.existsSync(distDir)) {
     app.get('/{*splat}', (req, res) => {
