@@ -7,6 +7,7 @@ export interface UserDetails {
   age?: number; // Added for Quick Mode
   problem?: string; // Added specific problem/worry
   generateImage?: boolean; // Whether to generate prophecy image (default true)
+  premium?: boolean; // Use premium (pro) models for higher quality generation
 }
 
 export enum AppState {

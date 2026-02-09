@@ -3,22 +3,40 @@ import { UserDetails } from '../../types';
 
 const SERVER_URL = window.location.port === '3000' ? window.location.origin : `http://${window.location.hostname}:3000`;
 
-interface GenerationResult {
+interface AudioResult {
   id: number;
-  text: string;
+  premium: boolean;
   elapsed: number;
+  blobUrl: string;
+  duration: number;
+}
+
+interface TextResult {
+  id: number;
+  premium: boolean;
+  elapsed: number;
+  text: string;
   charCount: number;
   timestamp: string;
   userSnapshot: UserDetails;
+  audios: AudioResult[];
+}
+
+interface ImageResult {
+  id: number;
+  premium: boolean;
+  elapsed: number;
+  imageUrl: string;
+  timestamp: string;
 }
 
 const TestView: React.FC = () => {
   const [logs, setLogs] = useState<string[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [results, setResults] = useState<GenerationResult[]>([]);
+  const [isLoading, setIsLoading] = useState<string | null>(null);
+  const [textResults, setTextResults] = useState<TextResult[]>([]);
+  const [imageResults, setImageResults] = useState<ImageResult[]>([]);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const nextId = useRef(1);
-  const audioContextRef = useRef<AudioContext | null>(null);
 
   const [userDetails, setUserDetails] = useState<UserDetails>({
     name: "Test User",
@@ -34,105 +52,130 @@ const TestView: React.FC = () => {
     setLogs(prev => [...prev, `${new Date().toLocaleTimeString()}: ${msg}`]);
   };
 
-  const getAudioContext = () => {
-    if (!audioContextRef.current) {
-      audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
-    }
-    return audioContextRef.current;
-  };
-
   const updateField = (field: keyof UserDetails, value: string | number) => {
     setUserDetails(prev => ({ ...prev, [field]: value }));
   };
 
-  const testText = async () => {
-    setIsLoading(true);
-    addLog(`--- Text Gen #${nextId.current} ---`);
+  const testText = async (premium: boolean) => {
+    const tier = premium ? 'Pro' : 'Flash';
+    setIsLoading(`text-${tier}`);
+    const id = nextId.current++;
+    addLog(`--- Text ${tier} #${id} ---`);
     try {
       const startTime = Date.now();
       const res = await fetch(`${SERVER_URL}/api/test/text`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userDetails),
+        body: JSON.stringify({ ...userDetails, premium }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       const elapsed = (Date.now() - startTime) / 1000;
-      const result: GenerationResult = {
-        id: nextId.current++,
-        text: data.text,
+      const result: TextResult = {
+        id,
+        premium,
         elapsed,
+        text: data.text,
         charCount: data.text.length,
         timestamp: new Date().toLocaleTimeString(),
         userSnapshot: { ...userDetails },
+        audios: [],
       };
-      setResults(prev => [result, ...prev]);
-      addLog(`#${result.id} done — ${elapsed.toFixed(1)}s, ${result.charCount} chars`);
+      setTextResults(prev => [result, ...prev]);
+      setExpandedId(id);
+      addLog(`#${id} ${tier} text — ${elapsed.toFixed(1)}s, ${result.charCount} chars`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
-      setIsLoading(false);
+      setIsLoading(null);
     }
   };
 
-  const testAudio = async (text: string, id: number) => {
-    setIsLoading(true);
-    addLog(`--- Audio for #${id} ---`);
+  const testAudio = async (textId: number, text: string, premium: boolean) => {
+    const tier = premium ? 'Pro' : 'Flash';
+    const loadingKey = `audio-${tier}-${textId}`;
+    setIsLoading(loadingKey);
+    addLog(`--- Audio ${tier} for #${textId} ---`);
     try {
-      const ctx = getAudioContext();
-      if (ctx.state === 'suspended') await ctx.resume();
       const startTime = Date.now();
       const res = await fetch(`${SERVER_URL}/api/test/audio`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, premium }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+      const elapsed = (Date.now() - startTime) / 1000;
+
+      // Convert base64 to blob URL for <audio> element
       const binaryString = atob(data.audio);
       const bytes = new Uint8Array(binaryString.length);
       for (let i = 0; i < binaryString.length; i++) {
         bytes[i] = binaryString.charCodeAt(i);
       }
-      const audioBuffer = await ctx.decodeAudioData(bytes.buffer);
-      addLog(`Audio #${id}: ${elapsed}s, duration ${audioBuffer.duration.toFixed(1)}s`);
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(ctx.destination);
-      source.start();
+      const blob = new Blob([bytes], { type: 'audio/wav' });
+      const blobUrl = URL.createObjectURL(blob);
+
+      // Get duration from AudioContext
+      const ctx = new AudioContext();
+      const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      const duration = audioBuffer.duration;
+      ctx.close();
+
+      const audioResult: AudioResult = {
+        id: nextId.current++,
+        premium,
+        elapsed,
+        blobUrl,
+        duration,
+      };
+
+      setTextResults(prev => prev.map(t =>
+        t.id === textId ? { ...t, audios: [...t.audios, audioResult] } : t
+      ));
+      addLog(`#${textId} ${tier} audio — ${elapsed.toFixed(1)}s, ${duration.toFixed(1)}s duration`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
-      setIsLoading(false);
+      setIsLoading(null);
     }
   };
 
-  const testImage = async () => {
-    setIsLoading(true);
-    addLog("--- Image Gen ---");
+  const testImage = async (premium: boolean) => {
+    const tier = premium ? 'Pro' : 'Flash';
+    setIsLoading(`image-${tier}`);
+    const id = nextId.current++;
+    addLog(`--- Image ${tier} #${id} ---`);
     try {
       const startTime = Date.now();
       const res = await fetch(`${SERVER_URL}/api/test/image`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userDetails),
+        body: JSON.stringify({ ...userDetails, premium }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-      addLog(`Image done — ${elapsed}s`);
-      const img = new Image();
-      img.onload = () => addLog(`Image: ${img.width}x${img.height}`);
-      img.src = data.image;
+      const elapsed = (Date.now() - startTime) / 1000;
+      setImageResults(prev => [{ id, premium, elapsed, imageUrl: data.image, timestamp: new Date().toLocaleTimeString() }, ...prev]);
+      addLog(`#${id} ${tier} image — ${elapsed.toFixed(1)}s`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
-      setIsLoading(false);
+      setIsLoading(null);
     }
   };
 
+  const tierBadge = (premium: boolean) => (
+    <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${
+      premium ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
+    }`}>
+      {premium ? 'PRO' : 'FLASH'}
+    </span>
+  );
+
   const inputClass = "bg-gray-800 border border-gray-600 rounded px-3 py-1.5 text-sm text-white focus:border-amber-500 focus:outline-none w-full";
+  const btnFlash = "px-3 py-1.5 bg-blue-700 hover:bg-blue-600 rounded text-xs font-medium disabled:opacity-50";
+  const btnPro = "px-3 py-1.5 bg-amber-700 hover:bg-amber-600 rounded text-xs font-medium disabled:opacity-50";
 
   return (
     <div className="min-h-screen bg-gray-900 text-white flex">
@@ -140,7 +183,6 @@ const TestView: React.FC = () => {
       <div className="w-80 flex-shrink-0 border-r border-gray-700 p-4 flex flex-col gap-4 overflow-y-auto">
         <h1 className="text-lg font-bold text-amber-400">Server Gemini Test</h1>
 
-        {/* Editable User Details */}
         <div className="space-y-2">
           <div>
             <label className="text-xs text-gray-400">Name</label>
@@ -175,29 +217,35 @@ const TestView: React.FC = () => {
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-col gap-2">
-          <button
-            onClick={testText}
-            disabled={isLoading}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium disabled:opacity-50"
-          >
-            {isLoading ? 'Generating...' : 'Generate Text'}
-          </button>
-          <div className="flex gap-2">
-            <button
-              onClick={testImage}
-              disabled={isLoading}
-              className="flex-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 rounded text-xs disabled:opacity-50"
-            >
-              Test Image
-            </button>
-            <button
-              onClick={() => setResults([])}
-              className="flex-1 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-xs"
-            >
-              Clear Results
-            </button>
+        <div className="space-y-3">
+          <div>
+            <label className="text-xs text-gray-500 mb-1 block">Text Generation</label>
+            <div className="flex gap-2">
+              <button onClick={() => testText(false)} disabled={!!isLoading} className={`flex-1 ${btnFlash}`}>
+                {isLoading === 'text-Flash' ? 'Generating...' : 'Flash'}
+              </button>
+              <button onClick={() => testText(true)} disabled={!!isLoading} className={`flex-1 ${btnPro}`}>
+                {isLoading === 'text-Pro' ? 'Generating...' : 'Pro'}
+              </button>
+            </div>
           </div>
+          <div>
+            <label className="text-xs text-gray-500 mb-1 block">Image Generation</label>
+            <div className="flex gap-2">
+              <button onClick={() => testImage(false)} disabled={!!isLoading} className={`flex-1 ${btnFlash}`}>
+                {isLoading === 'image-Flash' ? 'Generating...' : 'Flash'}
+              </button>
+              <button onClick={() => testImage(true)} disabled={!!isLoading} className={`flex-1 ${btnPro}`}>
+                {isLoading === 'image-Pro' ? 'Generating...' : 'Pro'}
+              </button>
+            </div>
+          </div>
+          <button
+            onClick={() => { setTextResults([]); setImageResults([]); }}
+            className="w-full px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-xs"
+          >
+            Clear All
+          </button>
         </div>
 
         {/* Logs */}
@@ -212,20 +260,41 @@ const TestView: React.FC = () => {
         </div>
       </div>
 
-      {/* Right: Results comparison */}
+      {/* Right: Results */}
       <div className="flex-1 p-4 overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm text-gray-400">{results.length} generation{results.length !== 1 ? 's' : ''}</h2>
-        </div>
 
-        {results.length === 0 && (
+        {/* Image results row */}
+        {imageResults.length > 0 && (
+          <div className="mb-6">
+            <h2 className="text-xs text-gray-500 mb-2">Images</h2>
+            <div className="flex gap-3 overflow-x-auto pb-2">
+              {imageResults.map(img => (
+                <div key={img.id} className="flex-shrink-0 bg-gray-800 rounded-lg border border-gray-700 p-2">
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="text-amber-400 font-bold text-xs">#{img.id}</span>
+                    {tierBadge(img.premium)}
+                    <span className="text-xs text-gray-500">{img.elapsed.toFixed(1)}s</span>
+                  </div>
+                  <img src={img.imageUrl} alt="prophecy" className="w-64 h-64 object-cover rounded border border-gray-600" />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Text results */}
+        <h2 className="text-xs text-gray-500 mb-2">
+          {textResults.length} text generation{textResults.length !== 1 ? 's' : ''}
+        </h2>
+
+        {textResults.length === 0 && imageResults.length === 0 && (
           <div className="text-gray-600 text-center mt-20">
-            Generate text to see results here. Each generation is preserved for comparison.
+            Generate text or images to compare Flash vs Pro.
           </div>
         )}
 
         <div className="space-y-3">
-          {results.map((r) => {
+          {textResults.map((r) => {
             const isExpanded = expandedId === r.id;
             return (
               <div key={r.id} className="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden">
@@ -234,25 +303,16 @@ const TestView: React.FC = () => {
                   className="flex items-center justify-between px-4 py-2 cursor-pointer hover:bg-gray-750"
                   onClick={() => setExpandedId(isExpanded ? null : r.id)}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <span className="text-amber-400 font-bold text-sm">#{r.id}</span>
-                    <span className="text-xs text-gray-400">{r.timestamp}</span>
+                    {tierBadge(r.premium)}
                     <span className="text-xs text-gray-500">{r.elapsed.toFixed(1)}s</span>
                     <span className="text-xs text-gray-500">{r.charCount} chars</span>
-                    {r.userSnapshot.profession !== userDetails.profession && (
-                      <span className="text-xs text-yellow-600 bg-yellow-900/30 px-1.5 rounded">{r.userSnapshot.profession}</span>
+                    {r.audios.length > 0 && (
+                      <span className="text-xs text-emerald-500">{r.audios.length} audio{r.audios.length > 1 ? 's' : ''}</span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); testAudio(r.text, r.id); }}
-                      disabled={isLoading}
-                      className="text-xs px-2 py-1 bg-emerald-700 hover:bg-emerald-600 rounded disabled:opacity-50"
-                    >
-                      Play Audio
-                    </button>
-                    <span className="text-gray-500 text-xs">{isExpanded ? '▲' : '▼'}</span>
-                  </div>
+                  <span className="text-gray-500 text-xs">{isExpanded ? '▲' : '▼'}</span>
                 </div>
 
                 {/* Collapsed preview */}
@@ -262,12 +322,57 @@ const TestView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Expanded full text */}
+                {/* Expanded */}
                 {isExpanded && (
-                  <div className="px-4 pb-4 border-t border-gray-700">
-                    <pre className="text-sm text-gray-200 whitespace-pre-wrap leading-relaxed mt-3 max-h-96 overflow-y-auto">
-                      {r.text}
-                    </pre>
+                  <div className="border-t border-gray-700">
+                    {/* Text content */}
+                    <div className="px-4 py-3">
+                      <pre className="text-sm text-gray-200 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
+                        {r.text}
+                      </pre>
+                    </div>
+
+                    {/* Audio section */}
+                    <div className="px-4 py-3 bg-gray-850 border-t border-gray-700">
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-xs text-gray-400 font-medium">Audio Narrations</span>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={(e) => { e.stopPropagation(); testAudio(r.id, r.text, false); }}
+                            disabled={!!isLoading}
+                            className={btnFlash}
+                          >
+                            {isLoading === `audio-Flash-${r.id}` ? 'Generating...' : '+ Flash Audio'}
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); testAudio(r.id, r.text, true); }}
+                            disabled={!!isLoading}
+                            className={btnPro}
+                          >
+                            {isLoading === `audio-Pro-${r.id}` ? 'Generating...' : '+ Pro Audio'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {r.audios.length === 0 && (
+                        <p className="text-xs text-gray-600">No audio generated yet. Click a button above.</p>
+                      )}
+
+                      <div className="space-y-2">
+                        {r.audios.map((a) => (
+                          <div key={a.id} className="flex items-center gap-3 bg-gray-900 rounded-lg px-3 py-2 border border-gray-700">
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              {tierBadge(a.premium)}
+                              <span className="text-xs text-gray-500">{a.elapsed.toFixed(1)}s gen</span>
+                              <span className="text-xs text-gray-500">{a.duration.toFixed(1)}s dur</span>
+                            </div>
+                            <audio controls className="flex-1 h-8" style={{ minWidth: 0 }}>
+                              <source src={a.blobUrl} type="audio/wav" />
+                            </audio>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>

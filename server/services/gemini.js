@@ -57,6 +57,7 @@ function calculateAge(dob) {
 
 export const generateProphecyImage = async (details) => {
   const ai = getAIClient();
+  const isPremium = details.premium === true;
   let age = details.age || 30;
   if (!details.age && details.dateOfBirth) {
     age = calculateAge(details.dateOfBirth);
@@ -75,7 +76,7 @@ export const generateProphecyImage = async (details) => {
   `;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash-image',
+    model: isPremium ? 'gemini-3-pro-image-preview' : 'gemini-2.5-flash-image',
     contents: [{ text: imagePrompt }],
     config: {
         // Nano Banana defaults to 1:1, but we can specify if needed
@@ -94,6 +95,7 @@ export const generateProphecyImage = async (details) => {
 
 export const generateHoroscopeText = async (details) => {
   const ai = getAIClient();
+  const isPremium = details.premium === true;
   let age = details.age || 30;
   if (!details.age && details.dateOfBirth) age = calculateAge(details.dateOfBirth);
 
@@ -299,7 +301,7 @@ export const generateHoroscopeText = async (details) => {
   `;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
+    model: isPremium ? 'gemini-3-pro-preview' : 'gemini-3-flash-preview',
     contents: prompt,
     config: {
       systemInstruction: systemInstruction,
@@ -313,7 +315,7 @@ export const generateHoroscopeText = async (details) => {
   return textPart || "జాతకం అందుబాటులో లేదు.";
 };
 
-export const generateHoroscopeAudio = async (text) => {
+export const generateHoroscopeAudio = async (text, isPremium = false) => {
   const ai = getAIClient();
   const ttsPrompt = `
     Speaker Character: "Rudranna" - A rough, deep-voiced Temple Priest from rural Telangana/Rayalaseema.
@@ -332,7 +334,7 @@ export const generateHoroscopeAudio = async (text) => {
   `;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash-preview-tts",
+    model: isPremium ? "gemini-2.5-pro-preview-tts" : "gemini-2.5-flash-preview-tts",
     contents: [{ parts: [{ text: ttsPrompt }] }],
     config: {
         responseModalities: ["AUDIO"],

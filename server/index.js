@@ -288,7 +288,7 @@ async function processQueue() {
 
     const session = sessionQueue.find(s => s.status === 'pending');
     if (session) {
-        console.log(`[Server] Starting generation job: ${session.userDetails.name} (image: ${session.userDetails.generateImage !== false})`);
+        console.log(`[Server] Starting generation job: ${session.userDetails.name} (image: ${session.userDetails.generateImage !== false}, premium: ${session.userDetails.premium === true})`);
         isGenerating = true;
         session.status = 'generating';
         session.generationStartedAt = Date.now();
@@ -310,7 +310,7 @@ async function processQueue() {
 
             const parallelTasks = [
                 // Audio (always needed)
-                generateHoroscopeAudio(text).then(audioBuffer =>
+                generateHoroscopeAudio(text, session.userDetails.premium === true).then(audioBuffer =>
                     fs.promises.writeFile(path.join(sessionDir, 'prophecy.wav'), audioBuffer)
                 ),
             ];
@@ -372,7 +372,7 @@ function updateStatus(id, status, progressOrError) {
 // --- TEST API ENDPOINTS ---
 app.post('/api/test/text', async (req, res) => {
     try {
-        console.log('[Test API] Text generation requested');
+        console.log(`[Test API] Text generation requested (premium: ${req.body.premium === true})`);
         const text = await generateHoroscopeText(req.body);
         res.json({ text });
     } catch (err) {
@@ -383,7 +383,7 @@ app.post('/api/test/text', async (req, res) => {
 
 app.post('/api/test/image', async (req, res) => {
     try {
-        console.log('[Test API] Image generation requested');
+        console.log(`[Test API] Image generation requested (premium: ${req.body.premium === true})`);
         const imageBuffer = await generateProphecyImage(req.body);
         const base64 = imageBuffer.toString('base64');
         res.json({ image: `data:image/png;base64,${base64}` });
@@ -395,9 +395,9 @@ app.post('/api/test/image', async (req, res) => {
 
 app.post('/api/test/audio', async (req, res) => {
     try {
-        console.log('[Test API] Audio generation requested');
-        const { text } = req.body;
-        const wavBuffer = await generateHoroscopeAudio(text);
+        const { text, premium } = req.body;
+        console.log(`[Test API] Audio generation requested (premium: ${premium === true})`);
+        const wavBuffer = await generateHoroscopeAudio(text, premium === true);
         const base64 = wavBuffer.toString('base64');
         res.json({ audio: base64, mimeType: 'audio/wav' });
     } catch (err) {
