@@ -8,6 +8,7 @@ export interface UserDetails {
   problem?: string; // Added specific problem/worry
   generateImage?: boolean; // Whether to generate prophecy image (default true)
   premium?: boolean; // Use premium (pro) models for higher quality generation
+  photo?: string; // Base64 JPEG of captured webcam photo
 }
 
 export enum AppState {

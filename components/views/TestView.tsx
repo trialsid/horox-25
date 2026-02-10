@@ -1,7 +1,49 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { UserDetails } from '../../types';
 
 const SERVER_URL = window.location.port === '3000' ? window.location.origin : `http://${window.location.hostname}:3000`;
+
+// Pricing per 1M tokens (USD) — source: ai.google.dev/gemini-api/docs/pricing
+const PRICING = {
+  text: {
+    flash: { input: 0.50, output: 3.00, model: 'gemini-3-flash-preview' },
+    pro:   { input: 2.00, output: 12.00, model: 'gemini-3-pro-preview' },
+  },
+  image: {
+    flash: { perImage: 0.039, model: 'gemini-2.5-flash-image' },
+    pro:   { perImage: 0.134, model: 'gemini-3-pro-image-preview' },
+  },
+  audio: {
+    flash: { input: 0.50, output: 10.00, model: 'gemini-2.5-flash-preview-tts' },
+    pro:   { input: 1.00, output: 20.00, model: 'gemini-2.5-pro-preview-tts' },
+  },
+};
+
+function calcTextCost(premium: boolean, inputTokens: number, outputTokens: number): number {
+  const p = premium ? PRICING.text.pro : PRICING.text.flash;
+  return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
+}
+
+function calcAudioCost(premium: boolean, inputTokens: number, outputTokens: number): number {
+  const p = premium ? PRICING.audio.pro : PRICING.audio.flash;
+  return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
+}
+
+function calcImageCost(premium: boolean): number {
+  return premium ? PRICING.image.pro.perImage : PRICING.image.flash.perImage;
+}
+
+function formatCost(usd: number): string {
+  if (usd < 0.001) return '<$0.001';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(3)}`;
+}
+
+interface UsageData {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  totalTokenCount?: number;
+}
 
 interface AudioResult {
   id: number;
@@ -9,6 +51,8 @@ interface AudioResult {
   elapsed: number;
   blobUrl: string;
   duration: number;
+  usage: UsageData | null;
+  cost: number;
 }
 
 interface TextResult {
@@ -20,6 +64,8 @@ interface TextResult {
   timestamp: string;
   userSnapshot: UserDetails;
   audios: AudioResult[];
+  usage: UsageData | null;
+  cost: number;
 }
 
 interface ImageResult {
@@ -28,6 +74,7 @@ interface ImageResult {
   elapsed: number;
   imageUrl: string;
   timestamp: string;
+  cost: number;
 }
 
 const TestView: React.FC = () => {
@@ -46,6 +93,32 @@ const TestView: React.FC = () => {
     placeOfBirth: "Gadwal",
     problem: "Rainfall issues"
   });
+
+  const [testPhoto, setTestPhoto] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Cost totals
+  const totalCost = useMemo(() => {
+    let total = 0;
+    for (const t of textResults) {
+      total += t.cost;
+      for (const a of t.audios) total += a.cost;
+    }
+    for (const img of imageResults) total += img.cost;
+    return total;
+  }, [textResults, imageResults]);
+
+  const flashCost = useMemo(() => {
+    let total = 0;
+    for (const t of textResults) {
+      if (!t.premium) total += t.cost;
+      for (const a of t.audios) if (!a.premium) total += a.cost;
+    }
+    for (const img of imageResults) if (!img.premium) total += img.cost;
+    return total;
+  }, [textResults, imageResults]);
+
+  const proCost = useMemo(() => totalCost - flashCost, [totalCost, flashCost]);
 
   const addLog = (msg: string) => {
     console.log(msg);
@@ -71,10 +144,12 @@ const TestView: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       const elapsed = (Date.now() - startTime) / 1000;
+      const usage: UsageData | null = data.usage || null;
+      const cost = usage
+        ? calcTextCost(premium, usage.promptTokenCount || 0, usage.candidatesTokenCount || 0)
+        : 0;
       const result: TextResult = {
-        id,
-        premium,
-        elapsed,
+        id, premium, elapsed, cost, usage,
         text: data.text,
         charCount: data.text.length,
         timestamp: new Date().toLocaleTimeString(),
@@ -83,7 +158,8 @@ const TestView: React.FC = () => {
       };
       setTextResults(prev => [result, ...prev]);
       setExpandedId(id);
-      addLog(`#${id} ${tier} text — ${elapsed.toFixed(1)}s, ${result.charCount} chars`);
+      const tokenInfo = usage ? ` [${usage.promptTokenCount}→${usage.candidatesTokenCount} tok, ${formatCost(cost)}]` : '';
+      addLog(`#${id} ${tier} text — ${elapsed.toFixed(1)}s, ${result.charCount} chars${tokenInfo}`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
@@ -107,7 +183,6 @@ const TestView: React.FC = () => {
       if (!res.ok) throw new Error(data.error);
       const elapsed = (Date.now() - startTime) / 1000;
 
-      // Convert base64 to blob URL for <audio> element
       const binaryString = atob(data.audio);
       const bytes = new Uint8Array(binaryString.length);
       for (let i = 0; i < binaryString.length; i++) {
@@ -116,24 +191,25 @@ const TestView: React.FC = () => {
       const blob = new Blob([bytes], { type: 'audio/wav' });
       const blobUrl = URL.createObjectURL(blob);
 
-      // Get duration from AudioContext
       const ctx = new AudioContext();
       const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
       const duration = audioBuffer.duration;
       ctx.close();
 
+      const usage: UsageData | null = data.usage || null;
+      const cost = usage
+        ? calcAudioCost(premium, usage.promptTokenCount || 0, usage.candidatesTokenCount || 0)
+        : 0;
+
       const audioResult: AudioResult = {
-        id: nextId.current++,
-        premium,
-        elapsed,
-        blobUrl,
-        duration,
+        id: nextId.current++, premium, elapsed, blobUrl, duration, usage, cost,
       };
 
       setTextResults(prev => prev.map(t =>
         t.id === textId ? { ...t, audios: [...t.audios, audioResult] } : t
       ));
-      addLog(`#${textId} ${tier} audio — ${elapsed.toFixed(1)}s, ${duration.toFixed(1)}s duration`);
+      const tokenInfo = usage ? ` [${usage.promptTokenCount}→${usage.candidatesTokenCount} tok, ${formatCost(cost)}]` : '';
+      addLog(`#${textId} ${tier} audio — ${elapsed.toFixed(1)}s, ${duration.toFixed(1)}s dur${tokenInfo}`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
@@ -141,23 +217,49 @@ const TestView: React.FC = () => {
     }
   };
 
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      // Resize to cap at 1024px
+      const img = new window.Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1024 / Math.max(img.width, img.height), 1);
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setTestPhoto(canvas.toDataURL('image/jpeg', 0.8));
+          addLog(`Photo loaded: ${canvas.width}x${canvas.height}`);
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  };
+
   const testImage = async (premium: boolean) => {
     const tier = premium ? 'Pro' : 'Flash';
+    const mode = testPhoto ? 'edit' : 'generate';
     setIsLoading(`image-${tier}`);
     const id = nextId.current++;
-    addLog(`--- Image ${tier} #${id} ---`);
+    addLog(`--- Image ${tier} #${id} (${mode}) ---`);
     try {
       const startTime = Date.now();
       const res = await fetch(`${SERVER_URL}/api/test/image`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...userDetails, premium }),
+        body: JSON.stringify({ ...userDetails, premium, ...(testPhoto ? { photo: testPhoto } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       const elapsed = (Date.now() - startTime) / 1000;
-      setImageResults(prev => [{ id, premium, elapsed, imageUrl: data.image, timestamp: new Date().toLocaleTimeString() }, ...prev]);
-      addLog(`#${id} ${tier} image — ${elapsed.toFixed(1)}s`);
+      const cost = calcImageCost(premium);
+      setImageResults(prev => [{ id, premium, elapsed, imageUrl: data.image, timestamp: new Date().toLocaleTimeString(), cost }, ...prev]);
+      addLog(`#${id} ${tier} image (${mode}) — ${elapsed.toFixed(1)}s, ${formatCost(cost)}`);
     } catch (e: any) {
       addLog(`ERROR: ${e.message}`);
     } finally {
@@ -170,6 +272,12 @@ const TestView: React.FC = () => {
       premium ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
     }`}>
       {premium ? 'PRO' : 'FLASH'}
+    </span>
+  );
+
+  const costBadge = (cost: number) => (
+    <span className="text-xs px-1.5 py-0.5 rounded bg-green-900/30 text-green-400 font-mono">
+      {formatCost(cost)}
     </span>
   );
 
@@ -231,12 +339,30 @@ const TestView: React.FC = () => {
           </div>
           <div>
             <label className="text-xs text-gray-500 mb-1 block">Image Generation</label>
+            {/* Photo upload for image editing */}
+            <div className="mb-2">
+              <input ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+              {testPhoto ? (
+                <div className="flex items-center gap-2 p-2 bg-gray-800 rounded border border-gray-600">
+                  <img src={testPhoto} alt="Test" className="w-10 h-8 object-cover rounded" />
+                  <span className="text-xs text-green-400 flex-1">Photo attached</span>
+                  <button onClick={() => setTestPhoto(null)} className="text-xs text-gray-500 hover:text-red-400">X</button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full px-3 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-400 border border-dashed border-gray-600"
+                >
+                  + Upload Photo (for editing)
+                </button>
+              )}
+            </div>
             <div className="flex gap-2">
               <button onClick={() => testImage(false)} disabled={!!isLoading} className={`flex-1 ${btnFlash}`}>
-                {isLoading === 'image-Flash' ? 'Generating...' : 'Flash'}
+                {isLoading === 'image-Flash' ? 'Generating...' : testPhoto ? 'Edit Flash' : 'Flash'}
               </button>
               <button onClick={() => testImage(true)} disabled={!!isLoading} className={`flex-1 ${btnPro}`}>
-                {isLoading === 'image-Pro' ? 'Generating...' : 'Pro'}
+                {isLoading === 'image-Pro' ? 'Generating...' : testPhoto ? 'Edit Pro' : 'Pro'}
               </button>
             </div>
           </div>
@@ -248,10 +374,46 @@ const TestView: React.FC = () => {
           </button>
         </div>
 
+        {/* Cost Summary */}
+        {totalCost > 0 && (
+          <div className="bg-gray-800 rounded-lg border border-gray-700 p-3 space-y-2">
+            <h2 className="text-xs text-gray-400 font-medium">Session Cost</h2>
+            <div className="flex justify-between text-sm">
+              <span className="text-gray-300">Total</span>
+              <span className="text-green-400 font-mono font-bold">{formatCost(totalCost)}</span>
+            </div>
+            {flashCost > 0 && (
+              <div className="flex justify-between text-xs">
+                <span className="text-blue-400">Flash</span>
+                <span className="text-blue-300 font-mono">{formatCost(flashCost)}</span>
+              </div>
+            )}
+            {proCost > 0 && (
+              <div className="flex justify-between text-xs">
+                <span className="text-amber-400">Pro</span>
+                <span className="text-amber-300 font-mono">{formatCost(proCost)}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Pricing Reference */}
+        <details className="text-xs text-gray-600">
+          <summary className="cursor-pointer hover:text-gray-400">Pricing reference</summary>
+          <div className="mt-2 space-y-1 pl-2 border-l border-gray-700">
+            <p><span className="text-blue-400">Text Flash:</span> $0.50/$3.00 per 1M tok</p>
+            <p><span className="text-amber-400">Text Pro:</span> $2.00/$12.00 per 1M tok</p>
+            <p><span className="text-blue-400">Audio Flash:</span> $0.50/$10.00 per 1M tok</p>
+            <p><span className="text-amber-400">Audio Pro:</span> $1.00/$20.00 per 1M tok</p>
+            <p><span className="text-blue-400">Image Flash:</span> $0.039/image</p>
+            <p><span className="text-amber-400">Image Pro:</span> $0.134/image</p>
+          </div>
+        </details>
+
         {/* Logs */}
         <div className="flex-1 min-h-0">
           <h2 className="text-xs text-gray-500 mb-1">Logs</h2>
-          <div className="bg-black p-2 rounded border border-gray-800 h-48 overflow-y-auto text-xs font-mono">
+          <div className="bg-black p-2 rounded border border-gray-800 h-40 overflow-y-auto text-xs font-mono">
             {logs.length === 0 && <span className="text-gray-600">...</span>}
             {logs.map((log, i) => (
               <div key={i} className="text-gray-400 mb-0.5">{log}</div>
@@ -274,6 +436,7 @@ const TestView: React.FC = () => {
                     <span className="text-amber-400 font-bold text-xs">#{img.id}</span>
                     {tierBadge(img.premium)}
                     <span className="text-xs text-gray-500">{img.elapsed.toFixed(1)}s</span>
+                    {costBadge(img.cost)}
                   </div>
                   <img src={img.imageUrl} alt="prophecy" className="w-64 h-64 object-cover rounded border border-gray-600" />
                 </div>
@@ -308,6 +471,10 @@ const TestView: React.FC = () => {
                     {tierBadge(r.premium)}
                     <span className="text-xs text-gray-500">{r.elapsed.toFixed(1)}s</span>
                     <span className="text-xs text-gray-500">{r.charCount} chars</span>
+                    {r.usage && (
+                      <span className="text-xs text-gray-600">{r.usage.promptTokenCount}→{r.usage.candidatesTokenCount} tok</span>
+                    )}
+                    {costBadge(r.cost)}
                     {r.audios.length > 0 && (
                       <span className="text-xs text-emerald-500">{r.audios.length} audio{r.audios.length > 1 ? 's' : ''}</span>
                     )}
@@ -325,7 +492,6 @@ const TestView: React.FC = () => {
                 {/* Expanded */}
                 {isExpanded && (
                   <div className="border-t border-gray-700">
-                    {/* Text content */}
                     <div className="px-4 py-3">
                       <pre className="text-sm text-gray-200 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
                         {r.text}
@@ -365,6 +531,7 @@ const TestView: React.FC = () => {
                               {tierBadge(a.premium)}
                               <span className="text-xs text-gray-500">{a.elapsed.toFixed(1)}s gen</span>
                               <span className="text-xs text-gray-500">{a.duration.toFixed(1)}s dur</span>
+                              {costBadge(a.cost)}
                             </div>
                             <audio controls className="flex-1 h-8" style={{ minWidth: 0 }}>
                               <source src={a.blobUrl} type="audio/wav" />

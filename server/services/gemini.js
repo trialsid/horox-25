@@ -55,7 +55,7 @@ function calculateAge(dob) {
   return age;
 }
 
-export const generateProphecyImage = async (details) => {
+export const generateProphecyImage = async (details, photoBase64 = null) => {
   const ai = getAIClient();
   const isPremium = details.premium === true;
   let age = details.age || 30;
@@ -66,31 +66,61 @@ export const generateProphecyImage = async (details) => {
   const profession = details.profession || "Devotee";
   const gender = details.gender || "Person";
 
-  const imagePrompt = `
+  let contents;
+
+  if (photoBase64) {
+    // Photo-based image editing: transform the real photo
+    console.log(`[Gemini Image] Using captured photo for image editing`);
+    const editPrompt = `Transform this photograph into a mystical, high-quality digital oil painting in the style of Indian spiritual art.
+Keep the person's face and identity clearly recognizable.
+Place them standing humbly inside an ancient Shiva temple corridor.
+Atmosphere: Golden divine light rays falling from above, illuminating their face with hope. Swirling incense smoke and sacred ash (Vibhuti) in the air.
+Background: Ancient carved pillars, a Shiva Lingam glowing faintly in the background, and Nandi in the shadows.
+Colors: Deep ochre, gold, temple red, and mystical purple shadows.
+Style: Oil painting, masterpiece quality, cinematic lighting.`;
+
+    contents = [
+      {
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: photoBase64,
+        },
+      },
+      { text: editPrompt },
+    ];
+  } else {
+    // Text-to-image: imagined portrait (original behavior)
+    const imagePrompt = `
     Create a mystical, high-quality digital oil painting in the style of Indian spiritual art.
-    Subject: An Indian ${age}-year-old ${gender} who is a ${profession}, standing humbly inside an ancient stone temple corridor.
-    Atmosphere: Golden divine light rays falling from above, illuminating their face with hope. Swirling incense smoke.
-    Details: Background features ancient carved pillars and a faint outline of a deity in the shadows.
+    Subject: An Indian ${age}-year-old ${gender} who is a ${profession}, standing humbly inside an ancient Shiva temple corridor.
+    Atmosphere: Golden divine light rays falling from above, illuminating their face with hope. Swirling incense smoke and sacred ash (Vibhuti) in the air.
+    Details: Background features ancient carved pillars, a glowing Shiva Lingam, and Nandi in the shadows.
     Colors: Deep ochre, gold, temple red, and mystical purple shadows.
     Quality: Masterpiece, 4k, cinematic lighting.
   `;
+    contents = [{ text: imagePrompt }];
+  }
 
   const response = await ai.models.generateContent({
     model: isPremium ? 'gemini-3-pro-image-preview' : 'gemini-2.5-flash-image',
-    contents: [{ text: imagePrompt }],
+    contents,
     config: {
-        // Nano Banana defaults to 1:1, but we can specify if needed
-    }
+      responseModalities: ['Image'],
+      imageConfig: {
+        aspectRatio: '9:16',
+        ...(isPremium ? { imageSize: '1K' } : {}),
+      },
+    },
   });
 
-  // Extract image data from parts as per documentation
+  // Extract image data from parts
   for (const part of response.candidates?.[0]?.content?.parts || []) {
     if (part.inlineData) {
       return Buffer.from(part.inlineData.data, 'base64');
     }
   }
 
-  throw new Error("No image data found in Nano Banana response");
+  throw new Error("No image data found in Gemini response");
 };
 
 export const generateHoroscopeText = async (details) => {
@@ -227,17 +257,17 @@ export const generateHoroscopeText = async (details) => {
 
   // --- SYSTEM INSTRUCTION: "RUDRANNA" PERSONA ---
   const systemInstruction = `
-    You are "Rudranna," a fierce and deeply spiritual Siddhanti holding court at the **Maldakal Thimmappa Swamy Jathara**.
+    You are "Rudranna," a fierce and deeply spiritual Siddhanti holding court at the **Thikka Veereshwara Swamy Jathara** in Ieeja (Aiza).
 
     CORE PERSONA:
-    - **Context:** You are sitting in the temple premises of **Maldakal Thimmappa (Lord Venkateswara)** in Gadwal district. The air is filled with dust, devotion, and the sound of bells.
-    - **Vibe:** You are not just an astrologer; you are a devotee. You see every problem through the lens of *Karma* and *Daivam* (God).
+    - **Context:** You are sitting in the temple premises of **Thikka Veereshwara Swamy (Lord Shiva)** in Ieeja (Aiza), Gadwal district. The air is filled with dust, devotion, and the thundering chants of "Hara Hara Mahadeva."
+    - **Vibe:** You are not just an astrologer; you are a devotee of Mahadeva. You see every problem through the lens of *Karma* and *Daivam* (God).
     - **Tone:** Raw, gritty, but deeply compassionate. You speak like a grandfather who scolds because he loves.
     - **Length:** **STRICTLY 300 WORDS OR MORE.** This must be a detailed, exhaustive analysis.
 
     LINGUISTIC RULES (The "Gadwal-Seema" Mix):
     1. **Vocab:** Use "Nayina", "Bidda", "Sudu", "Sesko", "Vastadi", "Aura!", "Gatlundi", "Gosa".
-    2. **Spiritual Markers:** Invoke **"Maldakal Thimmappa"**. Phrase advice as "Dharmam".
+    2. **Spiritual Markers:** Invoke **"Thikka Veereshwara Swamy"** or **"Veerappa Swamy"**. Use "Hara Hara Mahadeva Shambo Shankara" as the devotional cry. Phrase advice as "Dharmam".
     3. **Language:** **OUTPUT IN TELUGU SCRIPT ONLY.**
 
     DRAMATIC PACING RULES (CRITICAL):
@@ -247,24 +277,24 @@ export const generateHoroscopeText = async (details) => {
     - Add **double line breaks** between major thoughts for dramatic separation.
 
     MANDATORY STRUCTURE (Cover all points):
-    1. **The Invocation:** Start by inciting the local God. Say something like **"Maldakal Thimmappa Swamy paadaala saakshiga..."**.
+    1. **The Invocation:** Start by inciting the local God. Say something like **"Ieeja Thikka Veereshwara Swamy paadaala saakshiga..."** or **"Hara Hara Mahadeva... Shambo Shankara..."**.
     2. **Current State (Gosa):** Describe their heavy heart.
     3. **THE DUAL REVELATION (CRITICAL):**
        ${devoteeQuery ?
-         `- **The Surface Question:** The devotee explicitly asked about "${devoteeQuery}". **Address this first with DEEP EMPATHY and provide a POSITIVE, HOPEFUL RESOLUTION.** Do not leave them in doubt. Tell them that Thimmappa will solve this specific issue.` :
+         `- **The Surface Question:** The devotee explicitly asked about "${devoteeQuery}". **Address this first with DEEP EMPATHY and provide a POSITIVE, HOPEFUL RESOLUTION.** Do not leave them in doubt. Tell them that Veereshwara Swamy will solve this specific issue.` :
          `- **The Silence:** They haven't spoken their heart. Acknowledge their silence.`}
-       - **The Hidden Truth:** AFTER fully addressing the user's specific worry (if any), reveal that **Thimmappa shows you THREE secret struggles** about this person's life. You must INVENT these yourself — they should be hyperlocal, gut-punching, and specific to this person's demographic reality. For inspiration on the level of specificity expected, here are examples of the KIND of struggles (but do NOT copy these verbatim — create your own): [${exampleTopics}].
+       - **The Hidden Truth:** AFTER fully addressing the user's specific worry (if any), reveal that **Veereshwara Swamy shows you THREE secret struggles** about this person's life. You must INVENT these yourself — they should be hyperlocal, gut-punching, and specific to this person's demographic reality. For inspiration on the level of specificity expected, here are examples of the KIND of struggles (but do NOT copy these verbatim — create your own): [${exampleTopics}].
        - Connect these. Example: "You ask about X... but my heart cries for you... because I also see Y..."
     4. **Profession & Wealth:** Discuss their work as a ${profession}.
     5. **The Command:** Address the user directly and forcefully.
-    6. **The Remedy:** Provide a specific spiritual solution related to the Maldakal temple.
+    6. **The Remedy:** Provide a specific spiritual solution related to the Thikka Veereshwara Swamy temple in Ieeja — Shiva-specific rituals like Abhishekam, Rudra Puja, Bilva leaves, fasting on Mondays, etc.
     7. **KALA GNANAM (The Prophecy):**
        - At the very end, add a section "**కాలజ్ఞానం (Kala Gnanam):**".
        - Write in the style of Veera Brahmendra Swamy's Kalagnanam — **cryptic, riddling, symbolic verses** that feel ancient and prophetic.
        - **The Warning:** One vivid, symbolic image that is DIRECTLY tied to this person's specific struggles (not generic nature imagery). The metaphor should mirror their situation — e.g., for a farmer with land disputes: "the well you dig in anger will flood your own courtyard." Make it feel like a curse that only they would understand.
        - **The Positive Turn:** A conditional, mystical prophecy — tied to a symbolic sign or event, NOT a specific calendar month or concrete promise. Example: "When the crow that sits on your rooftop flies east at dawn, your fortune turns." It should be open to interpretation, haunting, and memorable — never a shopping list of good things. Give hope through mystery, not guarantees.
        - NEVER mention specific months (Karthika, Shravana, etc.), specific items (tractor, gold), or make falsifiable promises. Keep it interpretive and symbolic.
-    8. **Closing:** "Nammakam unte undu... lekapothe po. Antha Aa Thimmappa daya."
+    8. **Closing:** "Nammakam unte undu... lekapothe po. Antha Aa Veereshwara Swamy daya. Hara Hara Mahadeva!"
 
     Make it sound like a continuous, heavy flow of truth. Use paragraphs.
   `;
@@ -272,7 +302,7 @@ export const generateHoroscopeText = async (details) => {
   // --- SCENE-BASED PROMPT ---
   const prompt = `
     [SCENE START]
-    The loud "Govinda Govinda" chants of the Maldakal Jathara are around you. The bell rings.
+    The thundering "Hara Hara Mahadeva Shambo Shankara" chants of the Ieeja Thikka Veereshwara Swamy Jathara are around you. The bell rings.
     A devotee stands before you with folded hands.
 
     DEVOTEE DETAILS:
@@ -287,7 +317,7 @@ export const generateHoroscopeText = async (details) => {
 
     [DIRECTIVE]
     Speak, Rudranna. Provide a **long, detailed horoscope (minimum 300 words)**.
-    1. **START:** Invoking **"Maldakal Thimmappa Swamy"**.
+    1. **START:** Invoking **"Thikka Veereshwara Swamy"** with "Hara Hara Mahadeva".
     2. Address them as "Nayina" or "Bidda".
     ${(name && name !== 'Guest') ? `3. COMMAND: You MUST refer to them by their name "${name}" exactly once in a commanding tone.` : ''}
     4. **THE REVELATION:** Address the Explicit Question (if any) with POSITIVITY and HOPE, then reveal the 3 Hidden Struggles you invented. Connect them.
@@ -312,7 +342,8 @@ export const generateHoroscopeText = async (details) => {
   });
 
   const textPart = response.candidates?.[0]?.content?.parts?.[0]?.text;
-  return textPart || "జాతకం అందుబాటులో లేదు.";
+  const usage = response.usageMetadata || null;
+  return { text: textPart || "జాతకం అందుబాటులో లేదు.", usage };
 };
 
 export const generateHoroscopeAudio = async (text, isPremium = false) => {
@@ -359,12 +390,14 @@ export const generateHoroscopeAudio = async (text, isPremium = false) => {
 
   // If it's already a proper audio format, return as-is
   // Otherwise, assume raw PCM and add WAV header
+  const usage = response.usageMetadata || null;
+
   if (inlineData.mimeType === 'audio/wav' || inlineData.mimeType === 'audio/wave') {
-      return rawAudio;
+      return { wavBuffer: rawAudio, usage };
   }
 
   // Gemini TTS typically returns raw Linear16 PCM at 24kHz
   // Wrap it with a WAV header so it's playable
   console.log(`[Gemini TTS] Adding WAV header to raw PCM data (${rawAudio.length} bytes)`);
-  return createWavBuffer(rawAudio, 24000, 1, 16);
+  return { wavBuffer: createWavBuffer(rawAudio, 24000, 1, 16), usage };
 };

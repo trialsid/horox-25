@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import { UserDetails } from '../types';
-import { User, MapPin, Sparkles, Dices, ToggleLeft, ToggleRight, UserCircle2, Zap, Briefcase, HeartHandshake, Image, Crown } from 'lucide-react';
+import { User, MapPin, Sparkles, Dices, ToggleLeft, ToggleRight, UserCircle2, Zap, Briefcase, HeartHandshake, Image, Crown, Camera, X } from 'lucide-react';
 
 interface OperatorFormProps {
   onSubmit: (details: UserDetails) => void;
   isLoading: boolean;
+  capturedPhoto: string | null;
+  onOpenCamera: () => void;
+  onRemovePhoto: () => void;
 }
 
-const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
+const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading, capturedPhoto, onOpenCamera, onRemovePhoto }) => {
   const [mode, setMode] = useState<'detailed' | 'quick'>('detailed');
   
   // Detailed Form State
@@ -75,12 +78,16 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
     });
   };
 
+  const currentGenerateImage = mode === 'detailed' ? formData.generateImage : quickGenerateImage;
+  const needsPhoto = currentGenerateImage !== false;
+  const canSubmit = !isLoading && (!needsPhoto || !!capturedPhoto);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmit) return;
     if (mode === 'detailed') {
-      onSubmit(formData);
+      onSubmit({ ...formData, photo: capturedPhoto || undefined });
     } else {
-      // Submit simplified data
       onSubmit({
         name: 'Guest',
         gender: quickGender,
@@ -88,7 +95,8 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
         profession: quickProfession || 'General',
         problem: quickProblem,
         generateImage: quickGenerateImage,
-        premium: quickPremium
+        premium: quickPremium,
+        photo: capturedPhoto || undefined,
       });
     }
   };
@@ -393,9 +401,13 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
               type="button"
               onClick={() => {
                 if (mode === 'detailed') {
-                  setFormData(prev => ({ ...prev, generateImage: !prev.generateImage }));
+                  const next = !formData.generateImage;
+                  setFormData(prev => ({ ...prev, generateImage: next }));
+                  if (!next) onRemovePhoto();
                 } else {
-                  setQuickGenerateImage(!quickGenerateImage);
+                  const next = !quickGenerateImage;
+                  setQuickGenerateImage(next);
+                  if (!next) onRemovePhoto();
                 }
               }}
               className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors ${
@@ -414,6 +426,47 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
             </button>
           </label>
         </div>
+
+        {/* Photo Capture Area (when generateImage is ON) */}
+        {needsPhoto && (
+          <div className="pt-2">
+            {capturedPhoto ? (
+              <div className="flex items-center gap-3 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-xl">
+                <img
+                  src={capturedPhoto}
+                  alt="Captured"
+                  className="w-16 h-12 object-cover rounded-lg border border-emerald-500/40"
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-emerald-300">Photo attached</p>
+                  <button
+                    type="button"
+                    onClick={onOpenCamera}
+                    className="text-xs text-slate-400 hover:text-white transition-colors"
+                  >
+                    Recapture
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRemovePhoto}
+                  className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenCamera}
+                className="w-full flex items-center justify-center gap-2 py-3 bg-slate-800/50 border-2 border-dashed border-slate-600 hover:border-purple-500/50 hover:bg-purple-900/10 rounded-xl text-slate-400 hover:text-purple-300 transition-all"
+              >
+                <Camera className="w-5 h-5" />
+                <span className="text-sm font-medium">Capture Photo</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Premium Mode Toggle (Both Modes) */}
         <div>
@@ -455,14 +508,14 @@ const OperatorForm: React.FC<OperatorFormProps> = ({ onSubmit, isLoading }) => {
 
         <button
           type="submit"
-          disabled={isLoading}
-          className={`w-full py-4 mt-4 rounded-xl font-bold text-lg shadow-lg transition-all transform hover:scale-[1.02] active:scale-[0.98] ${
-            isLoading 
+          disabled={!canSubmit}
+          className={`w-full py-4 mt-4 rounded-xl font-bold text-lg shadow-lg transition-all transform ${
+            !canSubmit
               ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
-              : 'bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white'
+              : 'bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white hover:scale-[1.02] active:scale-[0.98]'
           }`}
         >
-          {isLoading ? 'Consulting the Stars...' : (mode === 'detailed' ? 'Generate Detailed Horoscope' : 'Generate Quick Horoscope')}
+          {isLoading ? 'Consulting the Stars...' : !canSubmit && needsPhoto ? 'Capture Photo to Submit' : (mode === 'detailed' ? 'Generate Detailed Horoscope' : 'Generate Quick Horoscope')}
         </button>
       </form>
     </div>

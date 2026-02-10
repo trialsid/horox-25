@@ -40,6 +40,11 @@ const DisplayView: React.FC = () => {
 
   const [isConnected, setIsConnected] = useState(false);
   const [isAudioPlayingControlled, setIsAudioPlayingControlled] = useState(false);
+  const [playbackProgress, setPlaybackProgress] = useState(0);
+
+  // Webcam refs
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const socketRef = useRef<any>(null);
@@ -60,6 +65,9 @@ const DisplayView: React.FC = () => {
   const handlePlaybackStatusChange = (status: { isPlaying: boolean, currentTime: number, duration: number }) => {
     if (socketRef.current && currentSessionId) {
        socketRef.current.emit('display-playback-status', { ...status, sessionId: currentSessionId });
+    }
+    if (status.duration > 0) {
+      setPlaybackProgress(status.currentTime / status.duration);
     }
 
     if (!status.isPlaying && status.currentTime >= status.duration) {
@@ -89,6 +97,7 @@ const DisplayView: React.FC = () => {
     setProphecyImageUrl(null);
     setImageLoadError(false);
     setIsAudioPlayingControlled(false);
+    setPlaybackProgress(0);
   };
 
   useEffect(() => {
@@ -193,8 +202,69 @@ const DisplayView: React.FC = () => {
         handleReset();
     });
 
+    // --- WEBCAM: Initialize on mount ---
+    navigator.mediaDevices.getUserMedia({ video: true })
+      .then(stream => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play();
+          console.log('[Display] Webcam stream acquired');
+        }
+      })
+      .catch(err => console.warn('[Display] Webcam not available:', err.message));
+
+    // --- CAMERA STREAM EVENTS ---
+    socket.on('start-camera-stream', () => {
+      console.log('[Display] Starting camera frame stream');
+      if (streamIntervalRef.current) clearInterval(streamIntervalRef.current);
+      streamIntervalRef.current = setInterval(() => {
+        const video = videoRef.current;
+        if (!video || video.readyState < 2) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, 640, 480);
+        const frame = canvas.toDataURL('image/jpeg', 0.6);
+        socket.emit('camera-frame', frame);
+      }, 150);
+    });
+
+    socket.on('stop-camera-stream', () => {
+      console.log('[Display] Stopping camera frame stream');
+      if (streamIntervalRef.current) {
+        clearInterval(streamIntervalRef.current);
+        streamIntervalRef.current = null;
+      }
+    });
+
+    socket.on('request-capture', () => {
+      console.log('[Display] High-res capture requested');
+      const video = videoRef.current;
+      if (!video || video.readyState < 2) return;
+      const canvas = document.createElement('canvas');
+      // Cap longest side at 1024
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const scale = Math.min(1024 / Math.max(vw, vh), 1);
+      canvas.width = Math.round(vw * scale);
+      canvas.height = Math.round(vh * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const photo = canvas.toDataURL('image/jpeg', 0.8);
+      socket.emit('photo-captured', photo);
+    });
+
     return () => {
       socket.disconnect();
+      if (streamIntervalRef.current) clearInterval(streamIntervalRef.current);
+      // Stop webcam tracks
+      const video = videoRef.current;
+      if (video?.srcObject) {
+        (video.srcObject as MediaStream).getTracks().forEach(t => t.stop());
+      }
     };
   }, []);
 
@@ -344,13 +414,13 @@ const DisplayView: React.FC = () => {
           {/* Rotating aura ring around image */}
           <div className="absolute rounded-full border-2 border-dashed pointer-events-none"
             style={{
-              width: '580px', height: '580px',
+              width: '720px', height: '720px',
               borderColor: 'rgba(251,191,36,0.15)',
               animation: 'spin 45s linear infinite',
             }}
           />
 
-          {/* Prophecy image OR fallback animation */}
+          {/* Prophecy visual: mandala always, image fades in at 75% */}
           <div className="relative z-10" style={{ animation: 'breathe 6s ease-in-out infinite' }}>
             {/* Golden aura glow */}
             <div className="absolute -inset-8 rounded-3xl"
@@ -360,38 +430,17 @@ const DisplayView: React.FC = () => {
               }}
             />
 
-            {prophecyImageUrl && !imageLoadError ? (
-              /* Ornate double border frame with image */
-              <div className="relative rounded-2xl p-1"
-                style={{
-                  background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
-                  boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
-                }}>
-                <div className="rounded-xl p-1 bg-black/80">
-                  <div className="relative overflow-hidden rounded-lg"
-                    style={{ width: '500px', height: '500px' }}>
-                    <img
-                      src={prophecyImageUrl}
-                      alt="Divine Vision"
-                      className="w-full h-full object-cover"
-                      style={{ animation: 'slowZoom 60s ease-in-out infinite alternate' }}
-                      onError={() => setImageLoadError(true)}
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* Fallback: Sacred geometry animation */
-              <div className="relative rounded-2xl p-1"
-                style={{
-                  background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
-                  boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
-                }}>
-                <div className="rounded-xl p-1 bg-black/80">
-                  <div className="relative overflow-hidden rounded-lg flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900"
-                    style={{ width: '500px', height: '500px' }}>
+            <div className="relative rounded-2xl p-1"
+              style={{
+                background: 'linear-gradient(135deg, #b45309 0%, #fbbf24 25%, #b45309 50%, #fbbf24 75%, #b45309 100%)',
+                boxShadow: '0 0 40px rgba(251,191,36,0.3), 0 0 80px rgba(251,191,36,0.1)',
+              }}>
+              <div className="rounded-xl p-1 bg-black/80">
+                <div className="relative overflow-hidden rounded-lg"
+                  style={{ width: '380px', height: '675px' }}>
 
-                    {/* Rotating mandala layers */}
+                  {/* Layer 1: Sacred geometry mandala (always visible) */}
+                  <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900">
                     <div className="absolute inset-0 flex items-center justify-center">
                       {/* Outer ring */}
                       <div className="absolute rounded-full border-2 border-amber-500/20"
@@ -427,7 +476,7 @@ const DisplayView: React.FC = () => {
                           animation: 'spin 20s linear infinite',
                         }}>
                         {[0,120,240].map(deg => (
-                          <div key={deg} className="absolute border-l-2 border-r-2 border-t-2 border-amber-500/30"
+                          <div key={deg} className="absolute"
                             style={{
                               width: '0', height: '0',
                               borderLeft: '90px solid transparent',
@@ -441,7 +490,7 @@ const DisplayView: React.FC = () => {
                         ))}
                       </div>
 
-                      {/* Central pulsing om or star */}
+                      {/* Central pulsing star */}
                       <Stars className="w-20 h-20 text-amber-300 z-10"
                         style={{
                           filter: 'drop-shadow(0 0 20px rgba(251,191,36,0.8))',
@@ -462,11 +511,26 @@ const DisplayView: React.FC = () => {
                         />
                       ))}
                     </div>
-
                   </div>
+
+                  {/* Layer 2: Prophecy image (fades in at 75% of playback) */}
+                  {prophecyImageUrl && !imageLoadError && (
+                    <img
+                      src={prophecyImageUrl}
+                      alt="Divine Vision"
+                      className="absolute inset-0 w-full h-full object-cover"
+                      style={{
+                        opacity: playbackProgress >= 0.75 ? 1 : 0,
+                        transition: 'opacity 2s ease-in',
+                        animation: playbackProgress >= 0.75 ? 'slowZoom 60s ease-in-out infinite alternate' : 'none',
+                      }}
+                      onError={() => setImageLoadError(true)}
+                    />
+                  )}
+
                 </div>
               </div>
-            )}
+            </div>
           </div>
 
           {/* Customer name */}
@@ -508,6 +572,9 @@ const DisplayView: React.FC = () => {
           />
         )}
       </div>
+
+      {/* ═══════════════ HIDDEN WEBCAM VIDEO ═══════════════ */}
+      <video ref={videoRef} className="hidden" playsInline muted />
 
       {/* ═══════════════ CSS ANIMATIONS ═══════════════ */}
       <style>{`

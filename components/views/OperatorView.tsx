@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { UserDetails, Session } from '../../types';
 import OperatorForm from '../OperatorForm';
-import { Wifi, Layers, PlusCircle, Play, Square, Trash2, Clock, CheckCircle, Loader2, Volume2, Zap, Timer, RotateCcw, FileText, X } from 'lucide-react';
+import CameraModal from '../CameraModal';
+import { Wifi, Layers, PlusCircle, Play, Square, Trash2, Clock, CheckCircle, Loader2, Volume2, Zap, Timer, RotateCcw, FileText, X, Ban } from 'lucide-react';
 
 const SOCKET_URL = window.location.port === '3000' ? window.location.origin : `http://${window.location.hostname}:3000`;
 
@@ -26,6 +27,12 @@ const OperatorView: React.FC = () => {
   const [now, setNow] = useState(Date.now()); // For live elapsed timers
   const [viewingTextSessionId, setViewingTextSessionId] = useState<string | null>(null);
   const [horoscopeText, setHoroscopeText] = useState<string>('');
+
+  // Camera state (pre-submit, lives alongside the form)
+  const [showCamera, setShowCamera] = useState(false);
+  const [latestFrame, setLatestFrame] = useState<string | null>(null);
+  const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
+  const [pendingCapture, setPendingCapture] = useState<string | null>(null);
 
   const socketRef = useRef<any>(null);
 
@@ -63,20 +70,63 @@ const OperatorView: React.FC = () => {
       setPlaybackStatus(status);
     });
 
+    // Camera events
+    socket.on('camera-frame', (frame: string) => {
+      setLatestFrame(frame);
+    });
+
+    socket.on('photo-captured', (photo: string) => {
+      setPendingCapture(photo);
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
     };
   }, []);
 
+  // Form submit — photo is already attached in details by the form
   const handleAddToQueue = (details: UserDetails) => {
-    if (socketRef.current && isConnected) {
-        socketRef.current.emit('add-to-queue', details);
-        setLastAddedName(details.name);
-        setTimeout(() => setLastAddedName(null), 3000);
-    } else {
+    if (!socketRef.current || !isConnected) {
         alert("Not connected!");
+        return;
     }
+    socketRef.current.emit('add-to-queue', details);
+    setLastAddedName(details.name);
+    setCapturedPhoto(null); // Reset photo for next session
+    setTimeout(() => setLastAddedName(null), 3000);
+  };
+
+  // Camera modal controls — opened from the form's "Capture Photo" button
+  const handleOpenCamera = () => {
+    setShowCamera(true);
+    setPendingCapture(null);
+    setLatestFrame(null);
+    socketRef.current?.emit('start-camera-stream');
+  };
+
+  const handleCameraCapture = () => {
+    socketRef.current?.emit('request-capture');
+  };
+
+  const handleCameraConfirm = (photo: string) => {
+    setCapturedPhoto(photo);
+    closeCameraModal();
+  };
+
+  const handleCameraRetake = () => {
+    setPendingCapture(null);
+  };
+
+  const handleRemovePhoto = () => {
+    setCapturedPhoto(null);
+  };
+
+  const closeCameraModal = () => {
+    socketRef.current?.emit('stop-camera-stream');
+    setShowCamera(false);
+    setPendingCapture(null);
+    setLatestFrame(null);
   };
 
   const handlePlay = (sessionId: string) => {
@@ -92,6 +142,10 @@ const OperatorView: React.FC = () => {
       if (confirm('Remove this session from queue?')) {
           socketRef.current?.emit('remove-from-queue', sessionId);
       }
+  };
+
+  const handleAbort = (sessionId: string) => {
+      socketRef.current?.emit('abort-session', sessionId);
   };
 
   const handleViewText = async (sessionId: string) => {
@@ -162,7 +216,13 @@ const OperatorView: React.FC = () => {
           {/* TAB 1: NEW SESSION */}
           {activeTab === 'new' && (
               <div className="animate-in fade-in slide-in-from-left-4 duration-300">
-                  <OperatorForm onSubmit={handleAddToQueue} isLoading={false} />
+                  <OperatorForm
+                    onSubmit={handleAddToQueue}
+                    isLoading={false}
+                    capturedPhoto={capturedPhoto}
+                    onOpenCamera={handleOpenCamera}
+                    onRemovePhoto={handleRemovePhoto}
+                  />
 
                   {lastAddedName && (
                       <div className="mt-4 p-3 bg-emerald-500/20 border border-emerald-500/30 rounded-lg flex items-center justify-center gap-2 text-emerald-300 text-sm animate-bounce">
@@ -229,19 +289,29 @@ const OperatorView: React.FC = () => {
 
                               {/* Animated progress bar for generating */}
                               {session.status === 'generating' && (
-                                <div className="mt-2 w-full h-1 bg-slate-700 rounded-full overflow-hidden">
-                                  <div className="h-full bg-blue-500/60 rounded-full animate-pulse" style={{ width: session.generationStep === '1/3' ? '20%' : session.generationStep === '2/3' ? '55%' : '85%' }} />
-                                </div>
+                                <>
+                                  <div className="mt-2 w-full h-1 bg-slate-700 rounded-full overflow-hidden">
+                                    <div className="h-full bg-blue-500/60 rounded-full animate-pulse" style={{ width: session.generationStep === '1/3' ? '20%' : session.generationStep === '2/3' ? '55%' : '85%' }} />
+                                  </div>
+                                  <div className="mt-2 flex justify-end">
+                                    <button
+                                      onClick={() => handleAbort(session.id)}
+                                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-400 hover:text-white hover:bg-red-600/30 border border-red-500/30 rounded-lg transition-colors"
+                                    >
+                                      <Ban className="w-3 h-3" /> Abort
+                                    </button>
+                                  </div>
+                                </>
                               )}
 
                               {session.status === 'pending' && (
                                 <div className="mt-3 flex items-center justify-between">
                                   <p className="text-xs text-slate-500 font-mono">Waiting in queue...</p>
                                   <button
-                                    onClick={() => handleRemove(session.id)}
-                                    className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                                    onClick={() => handleAbort(session.id)}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-400 hover:text-white hover:bg-red-600/30 border border-red-500/30 rounded-lg transition-colors"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Ban className="w-3 h-3" /> Cancel
                                   </button>
                                 </div>
                               )}
@@ -383,6 +453,18 @@ const OperatorView: React.FC = () => {
               </div>
           )}
       </main>
+
+      {/* Camera Modal */}
+      {showCamera && (
+        <CameraModal
+          latestFrame={latestFrame}
+          onCapture={handleCameraCapture}
+          onConfirm={handleCameraConfirm}
+          onRetake={handleCameraRetake}
+          onClose={closeCameraModal}
+          capturedPhoto={pendingCapture}
+        />
+      )}
 
       {/* Text Viewer Modal */}
       {viewingTextSessionId && (

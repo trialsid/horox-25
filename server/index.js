@@ -42,13 +42,15 @@ if (fs.existsSync(distDir)) {
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*", methods: ["GET", "POST"] }
+  cors: { origin: "*", methods: ["GET", "POST"] },
+  maxHttpBufferSize: 5e6, // 5MB for photo payloads
 });
 
 // --- SERVER STATE ---
 let sessionQueue = [];
 let isGenerating = false;
 let currentPlayingSessionId = null;
+const abortedSessionIds = new Set();
 
 // Server-owned playback clock
 let playbackInfo = null;       // { sessionId, startedAt, duration }
@@ -280,11 +282,65 @@ io.on('connection', (socket) => {
       sessionQueue = sessionQueue.filter(s => s.id !== sessionId);
       io.emit('queue-update', sessionQueue);
   });
+
+  socket.on('abort-session', (sessionId) => {
+      const session = sessionQueue.find(s => s.id === sessionId);
+      if (!session) return;
+      if (session.status === 'pending') {
+          // Not started yet — just remove it
+          sessionQueue = sessionQueue.filter(s => s.id !== sessionId);
+          io.emit('queue-update', sessionQueue);
+          console.log(`[Server] Removed pending session: ${session.userDetails.name}`);
+      } else if (session.status === 'generating') {
+          // Mark for abort — processQueue will check this between steps
+          abortedSessionIds.add(sessionId);
+          console.log(`[Server] Abort requested for generating session: ${session.userDetails.name}`);
+      }
+  });
+
+  // --- CAMERA RELAY EVENTS ---
+  socket.on('start-camera-stream', () => {
+      console.log('[Camera] Operator requested camera stream start');
+      socket.broadcast.emit('start-camera-stream');
+  });
+
+  socket.on('stop-camera-stream', () => {
+      console.log('[Camera] Camera stream stop');
+      socket.broadcast.emit('stop-camera-stream');
+  });
+
+  socket.on('camera-frame', (frame) => {
+      socket.broadcast.emit('camera-frame', frame);
+  });
+
+  socket.on('request-capture', () => {
+      console.log('[Camera] Operator requested high-res capture');
+      socket.broadcast.emit('request-capture');
+  });
+
+  socket.on('photo-captured', (photo) => {
+      console.log('[Camera] Display sent captured photo');
+      socket.broadcast.emit('photo-captured', photo);
+  });
 });
 
 // --- GENERATION WORKER ---
+function isAborted(sessionId) {
+    return abortedSessionIds.has(sessionId);
+}
+
+function cleanupAborted(session) {
+    abortedSessionIds.delete(session.id);
+    // Remove from queue and clean up partial files
+    sessionQueue = sessionQueue.filter(s => s.id !== session.id);
+    const sessionDir = path.join(publicDir, 'sessions', session.id);
+    fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+    io.emit('queue-update', sessionQueue);
+    console.log(`[Server] Aborted & cleaned up: ${session.userDetails.name}`);
+}
+
 async function processQueue() {
-    if (isGenerating) return; 
+    if (isGenerating) return;
 
     const session = sessionQueue.find(s => s.status === 'pending');
     if (session) {
@@ -298,10 +354,21 @@ async function processQueue() {
             const sessionDir = path.join(publicDir, 'sessions', session.id);
             if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
+            // --- CHECKPOINT: before text ---
+            if (isAborted(session.id)) { cleanupAborted(session); return; }
+
             // 1. TEXT (must complete first - needed for audio)
             session.generationStep = '1/3';
             updateStatus(session.id, 'generating', 'Generating horoscope text...');
-            const text = await generateHoroscopeText(session.userDetails);
+            const { text } = await generateHoroscopeText(session.userDetails);
+
+            // --- CHECKPOINT: after text, before parallel ---
+            if (isAborted(session.id)) {
+                console.log(`[Server] Abort caught after text generation — skipping image & audio`);
+                cleanupAborted(session);
+                return;
+            }
+
             await fs.promises.writeFile(path.join(sessionDir, 'horoscope.txt'), text, 'utf8');
 
             // 2 & 3. IMAGE + AUDIO (parallel - independent of each other)
@@ -310,15 +377,25 @@ async function processQueue() {
 
             const parallelTasks = [
                 // Audio (always needed)
-                generateHoroscopeAudio(text, session.userDetails.premium === true).then(audioBuffer =>
-                    fs.promises.writeFile(path.join(sessionDir, 'prophecy.wav'), audioBuffer)
+                generateHoroscopeAudio(text, session.userDetails.premium === true).then(({ wavBuffer }) =>
+                    fs.promises.writeFile(path.join(sessionDir, 'prophecy.wav'), wavBuffer)
                 ),
             ];
 
             // Image (optional)
             if (willGenerateImage) {
+                // Save captured photo if available
+                let photoBase64 = null;
+                if (session.userDetails.photo) {
+                    photoBase64 = session.userDetails.photo.replace(/^data:image\/\w+;base64,/, '');
+                    await fs.promises.writeFile(
+                        path.join(sessionDir, 'photo.jpg'),
+                        Buffer.from(photoBase64, 'base64')
+                    );
+                    console.log(`[Server] Saved captured photo for ${session.userDetails.name}`);
+                }
                 parallelTasks.push(
-                    generateProphecyImage(session.userDetails).then(imageBuffer =>
+                    generateProphecyImage(session.userDetails, photoBase64).then(imageBuffer =>
                         fs.promises.writeFile(path.join(sessionDir, 'vision.png'), imageBuffer)
                     )
                 );
@@ -326,21 +403,36 @@ async function processQueue() {
                 console.log(`[Server] Skipping image generation for ${session.userDetails.name}`);
             }
 
+            // Wait for parallel tasks — can't cancel mid-flight, but check after
             await Promise.all(parallelTasks);
+
+            // --- CHECKPOINT: after parallel tasks ---
+            if (isAborted(session.id)) {
+                console.log(`[Server] Abort caught after image/audio — discarding results`);
+                cleanupAborted(session);
+                return;
+            }
 
             // Compute metadata
             session.generationDuration = Math.round((Date.now() - session.generationStartedAt) / 1000);
             session.audioDuration = getWavDuration(path.join(sessionDir, 'prophecy.wav'));
             session.completedAt = Date.now();
 
-            // 4. METADATA
-            await fs.promises.writeFile(path.join(sessionDir, 'meta.json'), JSON.stringify(session, null, 2), 'utf8');
+            // 4. METADATA (strip photo base64 from persisted data)
+            const metaSession = { ...session, userDetails: { ...session.userDetails } };
+            delete metaSession.userDetails.photo;
+            await fs.promises.writeFile(path.join(sessionDir, 'meta.json'), JSON.stringify(metaSession, null, 2), 'utf8');
 
             session.isPersisted = true;
             updateStatus(session.id, 'ready', 'Ready to Play');
             console.log(`[Server] Job Complete: ${session.userDetails.name} (${session.generationDuration}s, audio ${session.audioDuration}s)`);
 
         } catch (err) {
+            // If aborted during an API call that threw, clean up silently
+            if (isAborted(session.id)) {
+                cleanupAborted(session);
+                return;
+            }
             console.error("Generation Failed:", err);
             updateStatus(session.id, 'failed', err.message || "Unknown Error");
         } finally {
@@ -373,8 +465,8 @@ function updateStatus(id, status, progressOrError) {
 app.post('/api/test/text', async (req, res) => {
     try {
         console.log(`[Test API] Text generation requested (premium: ${req.body.premium === true})`);
-        const text = await generateHoroscopeText(req.body);
-        res.json({ text });
+        const { text, usage } = await generateHoroscopeText(req.body);
+        res.json({ text, usage });
     } catch (err) {
         console.error('[Test API] Text error:', err.message);
         res.status(500).json({ error: err.message });
@@ -383,8 +475,10 @@ app.post('/api/test/text', async (req, res) => {
 
 app.post('/api/test/image', async (req, res) => {
     try {
-        console.log(`[Test API] Image generation requested (premium: ${req.body.premium === true})`);
-        const imageBuffer = await generateProphecyImage(req.body);
+        const { photo, ...details } = req.body;
+        const photoBase64 = photo ? photo.replace(/^data:image\/\w+;base64,/, '') : null;
+        console.log(`[Test API] Image generation requested (premium: ${details.premium === true}, hasPhoto: ${!!photoBase64})`);
+        const imageBuffer = await generateProphecyImage(details, photoBase64);
         const base64 = imageBuffer.toString('base64');
         res.json({ image: `data:image/png;base64,${base64}` });
     } catch (err) {
@@ -397,9 +491,9 @@ app.post('/api/test/audio', async (req, res) => {
     try {
         const { text, premium } = req.body;
         console.log(`[Test API] Audio generation requested (premium: ${premium === true})`);
-        const wavBuffer = await generateHoroscopeAudio(text, premium === true);
+        const { wavBuffer, usage } = await generateHoroscopeAudio(text, premium === true);
         const base64 = wavBuffer.toString('base64');
-        res.json({ audio: base64, mimeType: 'audio/wav' });
+        res.json({ audio: base64, mimeType: 'audio/wav', usage });
     } catch (err) {
         console.error('[Test API] Audio error:', err.message);
         res.status(500).json({ error: err.message });
