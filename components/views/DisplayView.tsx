@@ -518,7 +518,7 @@ const DisplayView: React.FC = () => {
                     <img
                       src={prophecyImageUrl}
                       alt="Divine Vision"
-                      className="absolute inset-0 w-full h-full object-cover"
+                      className="absolute inset-0 w-full h-full object-cover z-20"
                       style={{
                         opacity: playbackProgress >= 0.75 ? 1 : 0,
                         transition: 'opacity 2s ease-in',
